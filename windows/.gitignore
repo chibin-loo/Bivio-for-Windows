@@ -1,0 +1,6 @@
+node_modules/
+dist/
+target/
+texcache/
+src-tauri/binaries/
+src-tauri/gen/

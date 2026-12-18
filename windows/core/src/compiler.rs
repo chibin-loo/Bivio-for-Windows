@@ -1,0 +1,499 @@
+//! Port of Sources/Compiler.swift: build a project with the bundled Tectonic (XeLaTeX) or with
+//! a TeX Live / MiKTeX engine, keeping each build in its own folder so a failed build never
+//! replaces the last good PDF.
+
+use crate::diagnostics::{self, Failure, Issue};
+use crate::procctl;
+use crate::reasons::{self, Reason};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Sources/Tuning.swift: Compile.timeout, processorTimeMargin, checkInterval.
+pub const TIMEOUT: Duration = Duration::from_secs(120);
+pub const PROCESSOR_TIME_MARGIN: u64 = 60;
+const CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// Memory cap for one build's processes (Windows job limit).
+const MEMORY_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Builtin,
+    Pdflatex,
+    Lualatex,
+    Xelatex,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 4] = [Engine::Builtin, Engine::Pdflatex, Engine::Lualatex, Engine::Xelatex];
+    pub fn id(self) -> &'static str {
+        match self {
+            Engine::Builtin => "builtin",
+            Engine::Pdflatex => "pdflatex",
+            Engine::Lualatex => "lualatex",
+            Engine::Xelatex => "xelatex",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Engine> {
+        Engine::ALL.into_iter().find(|e| e.id() == s)
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            Engine::Builtin => "XeLaTeX (built-in)",
+            Engine::Pdflatex => "pdfLaTeX",
+            Engine::Lualatex => "LuaLaTeX",
+            Engine::Xelatex => "XeLaTeX (TeX Live)",
+        }
+    }
+    pub fn program(self) -> Option<&'static str> {
+        match self {
+            Engine::Builtin => None,
+            e => Some(e.id()),
+        }
+    }
+    fn latexmk_flag(self) -> &'static str {
+        match self {
+            Engine::Pdflatex => "-pdf",
+            Engine::Lualatex => "-lualatex",
+            _ => "-xelatex",
+        }
+    }
+}
+
+/// A program file name on this platform ("pdflatex" → "pdflatex.exe" on Windows).
+pub fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn is_executable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// A TeX Live or MiKTeX bin folder.
+#[derive(Debug, Clone, Serialize)]
+pub struct TexLive {
+    pub bin: PathBuf,
+}
+
+impl TexLive {
+    pub fn tool(&self, name: &str) -> Option<PathBuf> {
+        let p = self.bin.join(exe(name));
+        is_executable(&p).then_some(p)
+    }
+    pub fn has(&self, engine: Engine) -> bool {
+        engine.program().map(|p| self.tool(p).is_some()).unwrap_or(true)
+    }
+    /// For menus: "TeX Live 2026", "MiKTeX", or the folder.
+    pub fn place(&self) -> String {
+        let s = self.bin.to_string_lossy();
+        if s.to_lowercase().contains("miktex") {
+            return "MiKTeX".into();
+        }
+        let parts: Vec<String> = self.bin.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        if let Some(i) = parts.iter().position(|p| p.eq_ignore_ascii_case("texlive")) {
+            if let Some(year) = parts.get(i + 1).filter(|y| y.parse::<u32>().is_ok()) {
+                return format!("TeX Live {year}");
+            }
+        }
+        s.into_owned()
+    }
+
+    /// The first folder with pdflatex, lualatex or xelatex. BIVIO_TEXLIVE_BIN overrides.
+    pub fn find() -> Option<TexLive> {
+        let usable = |t: &TexLive| Engine::ALL.iter().any(|e| *e != Engine::Builtin && t.has(*e));
+        if let Ok(forced) = std::env::var("BIVIO_TEXLIVE_BIN") {
+            let t = TexLive { bin: forced.into() };
+            return usable(&t).then_some(t);
+        }
+        candidate_bins().into_iter().map(|bin| TexLive { bin }).find(usable)
+    }
+}
+
+fn years_in(root: &Path) -> Vec<PathBuf> {
+    let mut years: Vec<(u32, PathBuf)> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok().map(|y| (y, e.path())))
+        .collect();
+    years.sort_by(|a, b| b.0.cmp(&a.0));
+    years.into_iter().map(|(_, p)| p).collect()
+}
+
+fn candidate_bins() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let drive = env("SystemDrive").unwrap_or_else(|| PathBuf::from("C:"));
+        for root in [drive.join("\\texlive"), drive.join("\\texlive").join("texlive")] {
+            for year in years_in(&root) {
+                for platform in ["windows", "win64", "win32"] {
+                    out.push(year.join("bin").join(platform));
+                }
+            }
+        }
+        if let Some(local) = env("LOCALAPPDATA") {
+            out.push(local.join("Programs\\MiKTeX\\miktex\\bin\\x64"));
+        }
+        for pf in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(p) = env(pf) {
+                out.push(p.join("MiKTeX\\miktex\\bin\\x64"));
+                out.push(p.join("MiKTeX\\miktex\\bin"));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        out.push("/Library/TeX/texbin".into());
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        for root in [PathBuf::from("/usr/local/texlive"), PathBuf::from("/opt/texlive"), home.join("texlive")] {
+            for year in years_in(&root) {
+                if let Ok(entries) = fs::read_dir(year.join("bin")) {
+                    out.extend(entries.filter_map(|e| e.ok()).map(|e| e.path()));
+                }
+            }
+        }
+        out.push("/opt/homebrew/bin".into());
+        out.push("/usr/local/bin".into());
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        out.extend(std::env::split_paths(&path));
+    }
+    out
+}
+
+/// Stop for the running build, from any thread.
+#[derive(Default, Clone)]
+pub struct CancelHandle {
+    requested: Arc<AtomicBool>,
+    running: Arc<Mutex<Option<Arc<procctl::Guard>>>>,
+}
+
+impl CancelHandle {
+    pub fn reset(&self) {
+        self.requested.store(false, Ordering::SeqCst);
+    }
+    pub fn cancel(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+        if let Some(g) = self.running.lock().unwrap().as_ref() {
+            g.kill();
+        }
+    }
+    fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildResult {
+    pub success: bool,
+    pub pdf: Option<PathBuf>,
+    pub log: String,
+    pub seconds: f64,
+    pub issues: Vec<Issue>,
+    pub cancelled: bool,
+    pub failure: Option<Failure>,
+    pub reason: Option<Reason>,
+    pub summary: String,
+    pub suggestion: String,
+}
+
+impl BuildResult {
+    fn finish(success: bool, pdf: Option<PathBuf>, log: String, start: Instant, cancelled: bool, failure: Option<Failure>) -> BuildResult {
+        let issues = if cancelled { vec![] } else { diagnostics::parse(&log) };
+        let reason = reasons::for_build(success, cancelled, failure, &log, &issues);
+        let (summary, suggestion) = reasons::explanation(success, cancelled, &issues, reason.as_ref());
+        BuildResult { success, pdf, log, seconds: start.elapsed().as_secs_f64(), issues, cancelled, failure, reason, summary, suggestion }
+    }
+}
+
+pub struct BuildRequest<'a> {
+    pub main: &'a Path,
+    pub project: &'a Path,
+    pub output: &'a Path,
+    pub engine: Engine,
+    /// Lets Tectonic download what the document needs. Only after the user clicks Download.
+    pub allow_downloads: bool,
+    pub timeout: Duration,
+    /// The output folder of this document's last successful build: Tectonic reads its .aux and
+    /// similar files, and often then needs one TeX pass instead of two.
+    pub previous: Option<&'a Path>,
+}
+
+pub struct Compiler {
+    /// The bundled Tectonic, when there is one.
+    pub tectonic: Option<PathBuf>,
+    /// Tectonic's package cache (TECTONIC_CACHE_DIR).
+    pub cache: PathBuf,
+    pub texlive: Option<TexLive>,
+    /// Where TeX Live builds keep their writable cache, one folder per project, instead of
+    /// TeX Live's own per-user folders.
+    pub texlive_data: PathBuf,
+    pub cancel: CancelHandle,
+}
+
+/// A short stable name for a path (FNV-1a), for per-project folders.
+pub fn path_key(p: &Path) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in p.to_string_lossy().to_lowercase().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+impl Compiler {
+    pub fn engine_available(&self, e: Engine) -> bool {
+        match e {
+            Engine::Builtin => self.tectonic.as_deref().map(is_executable).unwrap_or(false),
+            _ => self.texlive.as_ref().map(|t| t.has(e)).unwrap_or(false),
+        }
+    }
+
+    /// True when the built-in compiler's cache holds nothing yet, so a build can't work offline.
+    pub fn cache_is_empty(&self) -> bool {
+        fs::read_dir(&self.cache).map(|mut d| d.next().is_none()).unwrap_or(true)
+    }
+
+    pub fn build(&self, req: &BuildRequest) -> BuildResult {
+        let start = Instant::now();
+        match self.build_inner(req, start) {
+            Ok(r) => r,
+            Err(e) => BuildResult::finish(false, None, format!("The compiler couldn't be started: {e}\n"), start, false, Some(Failure::Launch)),
+        }
+    }
+
+    fn build_inner(&self, req: &BuildRequest, start: Instant) -> std::io::Result<BuildResult> {
+        fs::create_dir_all(req.output)?;
+        let log_path = req.output.join("compiler-output.txt");
+        let log_file = File::create(&log_path)?;
+        let temporary = req.output.join(".tmp");
+        fs::create_dir_all(&temporary)?;
+        let main_dir = req.main.parent().unwrap_or(req.project);
+        let main_name = req.main.file_name().unwrap().to_string_lossy().into_owned();
+        let stem = req.main.file_stem().unwrap().to_string_lossy().into_owned();
+
+        let mut runs: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        let mut env: Vec<(String, String)> = vec![
+            ("TMPDIR".into(), temporary.to_string_lossy().into()),
+            ("TMP".into(), temporary.to_string_lossy().into()),
+            ("TEMP".into(), temporary.to_string_lossy().into()),
+            // TeX Live's own write/read limits: only below the current folder (where supported).
+            ("openout_any".into(), "p".into()),
+            ("openin_any".into(), "p".into()),
+            // TeX Live wraps its output at 79 characters, which cuts error messages in two
+            // ("ended by \end{docume" / "nt}"). Long lines keep each message whole.
+            ("max_print_line".into(), "10000".into()),
+            ("error_line".into(), "254".into()),
+            ("half_error_line".into(), "238".into()),
+        ];
+        let out_s = req.output.to_string_lossy().into_owned();
+
+        if req.engine == Engine::Builtin {
+            let Some(tectonic) = self.tectonic.clone().filter(|t| is_executable(t)) else {
+                let log = "The built-in compiler (Tectonic) is missing from this installation. Reinstall Bivio, or choose a TeX Live or MiKTeX engine.\n".to_string();
+                return Ok(BuildResult::finish(false, None, log, start, false, Some(Failure::Launch)));
+            };
+            fs::create_dir_all(&self.cache)?;
+            let mut args: Vec<String> = vec!["--synctex".into(), "--keep-logs".into(), "--keep-intermediates".into(), "--outdir".into(), out_s.clone()];
+            let mut search: Vec<String> = Vec::new();
+            if let Some(prev) = req.previous {
+                let aux = prev.join(format!("{stem}.aux"));
+                if prev != req.output && aux.is_file() {
+                    search.push(prev.to_string_lossy().into());
+                }
+            }
+            // --untrusted turns off shell escape and extra search folders; a previous build's
+            // folder needs a search folder, so it is left out then. Shell escape stays off either
+            // way: it is only on when asked for with -Z shell-escape.
+            if search.is_empty() {
+                args.insert(0, "--untrusted".into());
+            }
+            for s in search {
+                args.push("-Z".into());
+                args.push(format!("search-path={s}"));
+            }
+            if !req.allow_downloads {
+                args.push("--only-cached".into());
+            }
+            args.push(req.main.to_string_lossy().into());
+            runs.push((tectonic, args));
+            env.push(("TECTONIC_CACHE_DIR".into(), self.cache.to_string_lossy().into()));
+        } else {
+            let tool = self.texlive.as_ref().and_then(|t| req.engine.program().and_then(|p| t.tool(p)));
+            let (Some(texlive), Some(engine_tool)) = (self.texlive.as_ref(), tool) else {
+                let log = format!(
+                    "{} needs TeX Live, which wasn't found on this computer. Install TeX Live or MiKTeX, or choose XeLaTeX (built-in) as the compiler.\n",
+                    req.engine.title()
+                );
+                return Ok(BuildResult::finish(false, None, log, start, false, Some(Failure::Launch)));
+            };
+            let texmf_var = self.texlive_data.join(path_key(req.project)).join("texmf-var");
+            fs::create_dir_all(&texmf_var)?;
+            env.push(("TEXMFVAR".into(), texmf_var.to_string_lossy().into()));
+            env.push(("TEXMFCACHE".into(), texmf_var.to_string_lossy().into()));
+            let mut path = vec![texlive.bin.clone()];
+            if let Some(p) = std::env::var_os("PATH") {
+                path.extend(std::env::split_paths(&p));
+            }
+            if let Ok(joined) = std::env::join_paths(path) {
+                env.push(("PATH".into(), joined.to_string_lossy().into()));
+            }
+            let options = ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", "-no-shell-escape"];
+            if let Some(latexmk) = texlive.tool("latexmk") {
+                let mut args = vec![req.engine.latexmk_flag().to_string(), format!("-outdir={out_s}")];
+                args.extend(options.iter().map(|o| format!("-latexoption={o}")));
+                args.push(main_name.clone());
+                runs.push((latexmk, args));
+            } else {
+                // No latexmk: two runs settle references and the table of contents.
+                let mut args: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+                args.push(format!("-output-directory={out_s}"));
+                args.push(main_name.clone());
+                runs.push((engine_tool.clone(), args.clone()));
+                runs.push((engine_tool, args));
+            }
+        }
+
+        let cpu_limit = req.timeout.as_secs() + PROCESSOR_TIME_MARGIN;
+        let mut status_ok = false;
+        let mut timed_out = false;
+        for (program, args) in runs {
+            if self.cancel.is_requested() {
+                let _ = fs::remove_dir_all(&temporary);
+                return Ok(BuildResult::finish(false, None, "Compilation cancelled before the compiler started.".into(), start, true, None));
+            }
+            let mut cmd = Command::new(&program);
+            cmd.args(&args)
+                .current_dir(main_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log_file.try_clone()?))
+                .stderr(Stdio::from(log_file.try_clone()?));
+            for (k, v) in &env {
+                cmd.env(k, v);
+            }
+            procctl::prepare(&mut cmd, cpu_limit);
+            let mut child = cmd.spawn()?;
+            let guard = Arc::new(procctl::adopt(&child, cpu_limit, MEMORY_LIMIT)?);
+            *self.cancel.running.lock().unwrap() = Some(guard.clone());
+            let status = loop {
+                if let Some(s) = child.try_wait()? {
+                    break Some(s);
+                }
+                if start.elapsed() > req.timeout {
+                    timed_out = true;
+                    guard.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                if self.cancel.is_requested() {
+                    guard.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(CHECK_INTERVAL);
+            };
+            *self.cancel.running.lock().unwrap() = None;
+            drop(guard);
+            status_ok = status.map(|s| s.success()).unwrap_or(false);
+            if !status_ok {
+                break;
+            }
+        }
+        drop(log_file);
+        let _ = fs::remove_dir_all(&temporary);
+
+        let mut log = fs::read(&log_path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|_| "No compiler output.".into());
+        // Tectonic can leave LaTeX warnings out of its own output; the transcript has them.
+        let transcript = req.output.join(format!("{stem}.log"));
+        if let Ok(details) = fs::read(&transcript) {
+            if !details.is_empty() {
+                log += &format!("\n──────── TeX transcript ({stem}.log) ────────\n\n");
+                log += &String::from_utf8_lossy(&details);
+            }
+        }
+        if timed_out {
+            log += &format!("\nCompilation stopped after {} seconds. Check for an infinite TeX loop.\n", req.timeout.as_secs());
+        }
+        let pdf = req.output.join(format!("{stem}.pdf"));
+        let exists = pdf.is_file();
+        let readable = exists && looks_like_pdf(&pdf);
+        let ok = !timed_out && status_ok && readable;
+        let cancelled = self.cancel.is_requested() && !timed_out && !ok;
+        if cancelled {
+            log += "\nCompilation stopped by request.\n";
+        }
+        let failure = if ok || cancelled {
+            None
+        } else if timed_out {
+            Some(Failure::Timeout)
+        } else if !status_ok {
+            Some(Failure::Compiler)
+        } else if !exists {
+            Some(Failure::MissingPdf)
+        } else {
+            Some(Failure::InvalidPdf)
+        };
+        if failure == Some(Failure::MissingPdf) {
+            log += "\nThe compiler finished without producing a PDF.\n";
+        }
+        if failure == Some(Failure::InvalidPdf) {
+            log += "\nThe compiler output is not a readable PDF.\n";
+        }
+        Ok(BuildResult::finish(ok, ok.then_some(pdf), log, start, cancelled, failure))
+    }
+}
+
+/// A PDF starts with "%PDF-" and ends with "%%EOF" (allowing trailing whitespace).
+pub fn looks_like_pdf(p: &Path) -> bool {
+    let Ok(bytes) = fs::read(p) else { return false };
+    if bytes.len() < 64 || !bytes.starts_with(b"%PDF-") {
+        return false;
+    }
+    let tail = &bytes[bytes.len().saturating_sub(1024)..];
+    tail.windows(5).any(|w| w == b"%%EOF")
+}
+
+/// One project's build folders: each build gets a fresh one; after a success the older ones go,
+/// after a failure the failed one goes and the last good one stays.
+pub struct BuildFolders {
+    pub root: PathBuf,
+}
+
+impl BuildFolders {
+    pub fn new(builds_root: &Path, project: &Path) -> BuildFolders {
+        BuildFolders { root: builds_root.join(path_key(project)) }
+    }
+    pub fn fresh(&self) -> std::io::Result<PathBuf> {
+        fs::create_dir_all(&self.root)?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let p = self.root.join(format!("run-{stamp}"));
+        fs::create_dir_all(&p)?;
+        Ok(p)
+    }
+    pub fn keep_only(&self, keep: Option<&Path>) {
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if Some(p.as_path()) != keep && e.file_name().to_string_lossy().starts_with("run-") {
+                    let _ = fs::remove_dir_all(&p);
+                }
+            }
+        }
+    }
+}
