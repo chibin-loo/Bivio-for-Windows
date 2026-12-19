@@ -464,8 +464,8 @@ impl Compiler {
             let guard = child.guard.clone();
             *self.cancel.running.lock().unwrap() = Some(guard.clone());
             let status = loop {
-                if let Some(ok) = child.try_wait()? {
-                    break Some(ok);
+                if let Some(code) = child.try_wait()? {
+                    break Some(code);
                 }
                 if start.elapsed() > req.timeout {
                     timed_out = true;
@@ -482,7 +482,12 @@ impl Compiler {
             };
             *self.cancel.running.lock().unwrap() = None;
             drop(guard);
-            status_ok = status.unwrap_or(false);
+            status_ok = status == Some(0);
+            if let Some(code) = status.filter(|c| *c != 0) {
+                // Said in the log, so Details shows why a compiler that printed nothing stopped.
+                use std::io::Write;
+                let _ = writeln!(&log_file, "\n{} exited with code {}.", program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), procctl::describe_exit(code));
+            }
             if !status_ok {
                 break;
             }
@@ -556,6 +561,10 @@ pub struct BuildFolders {
 impl BuildFolders {
     pub fn new(builds_root: &Path, project: &Path) -> BuildFolders {
         BuildFolders { root: builds_root.join(path_key(project)) }
+    }
+    /// Where sandboxed builds read their copy of the project.
+    pub fn source(&self) -> PathBuf {
+        self.root.join("source")
     }
     pub fn fresh(&self) -> std::io::Result<PathBuf> {
         fs::create_dir_all(&self.root)?;

@@ -6,7 +6,11 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
+export interface Box { x: number; y: number; w: number; h: number }
+
 export class PdfView {
+  /** CSS pixels per PDF point, per page (index 0 is page 1). */
+  private scales: number[] = [];
   private zoom = 1; // relative to fit-width
   private data: Uint8Array | null = null;
   private renderId = 0;
@@ -44,6 +48,43 @@ export class PdfView {
     this.rerender();
   }
 
+  /** Calls back with the page (from 1) and PDF points from its top-left, on a double click. */
+  onDoubleClick(callback: (page: number, x: number, y: number) => void) {
+    this.pages.addEventListener("dblclick", (e) => {
+      const wrap = (e.target as HTMLElement).closest(".pdf-page-wrap") as HTMLElement | null;
+      if (!wrap) return;
+      const page = Number(wrap.dataset.page);
+      const r = wrap.getBoundingClientRect();
+      const scale = this.scales[page - 1];
+      if (!scale) return;
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      callback(page, (e.clientX - r.left) / scale, (e.clientY - r.top) / scale);
+    });
+  }
+
+  /** Scrolls to the boxes on a page and highlights them for a moment. */
+  flash(page: number, boxes: Box[]) {
+    const wrap = this.pages.querySelector(`.pdf-page-wrap[data-page="${page}"]`) as HTMLElement | null;
+    const scale = this.scales[page - 1];
+    if (!wrap || !scale || boxes.length === 0) return false;
+    this.pages.querySelectorAll(".sync-mark").forEach((m) => m.remove());
+    for (const b of boxes) {
+      const mark = document.createElement("div");
+      mark.className = "sync-mark";
+      mark.style.left = `${b.x * scale - 2}px`;
+      mark.style.top = `${b.y * scale - 2}px`;
+      mark.style.width = `${Math.max(6, b.w * scale) + 4}px`;
+      mark.style.height = `${Math.max(10, b.h * scale) + 4}px`;
+      wrap.appendChild(mark);
+      setTimeout(() => mark.remove(), 2600);
+    }
+    const top = Math.min(...boxes.map((b) => b.y)) * scale;
+    const target = wrap.offsetTop + top - this.scroller.clientHeight / 3;
+    this.scroller.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+    return true;
+  }
+
   private async rerender() {
     if (!this.data) return;
     const id = ++this.renderId;
@@ -54,6 +95,7 @@ export class PdfView {
       const width = Math.max(200, this.scroller.clientWidth - 32);
       const ratio = window.devicePixelRatio || 1;
       const holder = document.createElement("div");
+      const scales: number[] = [];
       const ratioY = this.scroller.scrollHeight > this.scroller.clientHeight ? this.scroller.scrollTop / (this.scroller.scrollHeight - this.scroller.clientHeight) : 0;
       const scrollLeft = this.scroller.scrollLeft;
       for (let n = 1; n <= doc.numPages; n++) {
@@ -71,9 +113,16 @@ export class PdfView {
         canvas.setAttribute("aria-label", `Page ${n} of ${doc.numPages}`);
         await page.render({ canvas, viewport }).promise;
         if (id !== this.renderId) return;
-        holder.appendChild(canvas);
+        // Each page sits in a box that highlights are positioned in.
+        const wrap = document.createElement("div");
+        wrap.className = "pdf-page-wrap";
+        wrap.dataset.page = String(n);
+        wrap.appendChild(canvas);
+        holder.appendChild(wrap);
+        scales.push(scale);
       }
       this.pages.replaceChildren(...Array.from(holder.childNodes));
+      this.scales = scales;
       this.empty.classList.add("hidden");
       const max = this.scroller.scrollHeight - this.scroller.clientHeight;
       this.scroller.scrollTop = ratioY * max;

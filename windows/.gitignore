@@ -4,3 +4,4 @@ target/
 texcache/
 src-tauri/binaries/
 src-tauri/gen/
+node_modules

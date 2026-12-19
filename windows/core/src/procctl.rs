@@ -83,13 +83,27 @@ pub struct Spawned {
 }
 
 impl Spawned {
-    /// Some(true) when it exited successfully, Some(false) otherwise, None while running.
-    pub fn try_wait(&mut self) -> io::Result<Option<bool>> {
+    /// The exit code once it has exited (0 is success), None while running.
+    pub fn try_wait(&mut self) -> io::Result<Option<i64>> {
         self.process.try_wait()
     }
-    pub fn wait(&mut self) -> io::Result<bool> {
+    pub fn wait(&mut self) -> io::Result<i64> {
         self.process.wait()
     }
+}
+
+/// An exit code in words where Windows has a well-known meaning for it.
+pub fn describe_exit(code: i64) -> String {
+    let known = match code as u32 {
+        0xC000_0135 => " (a program library (DLL) it needs is missing or can't be read)",
+        0xC000_0022 => " (access denied)",
+        0xC000_0005 => " (it crashed: access violation)",
+        0xC000_0142 => " (it couldn't start: DLL initialization failed)",
+        0xC000_007B => " (a program library (DLL) is the wrong kind for it)",
+        0xC000_0409 => " (it crashed: stack buffer overrun)",
+        _ => "",
+    };
+    if code > 255 || code < -255 { format!("{code:#x}{known}") } else { format!("{code}{known}") }
 }
 
 /// True where [`Jail`] works (Windows).
@@ -160,21 +174,21 @@ mod imp {
         }
     }
     impl Process {
-        fn exit_code(&self) -> io::Result<bool> {
+        fn exit_code(&self) -> io::Result<i64> {
             let mut code = 0u32;
             if unsafe { GetExitCodeProcess(self.handle, &mut code) } == 0 {
                 return Err(last());
             }
-            Ok(code == 0)
+            Ok(code as i64)
         }
-        pub fn try_wait(&mut self) -> io::Result<Option<bool>> {
+        pub fn try_wait(&mut self) -> io::Result<Option<i64>> {
             match unsafe { WaitForSingleObject(self.handle, 0) } {
                 WAIT_OBJECT_0 => self.exit_code().map(Some),
                 WAIT_TIMEOUT => Ok(None),
                 _ => Err(last()),
             }
         }
-        pub fn wait(&mut self) -> io::Result<bool> {
+        pub fn wait(&mut self) -> io::Result<i64> {
             unsafe { WaitForSingleObject(self.handle, INFINITE) };
             self.exit_code()
         }
@@ -513,12 +527,17 @@ mod imp {
 
     pub struct Process(Child);
     impl Process {
-        pub fn try_wait(&mut self) -> io::Result<Option<bool>> {
-            Ok(self.0.try_wait()?.map(|s| s.success()))
+        pub fn try_wait(&mut self) -> io::Result<Option<i64>> {
+            Ok(self.0.try_wait()?.map(code))
         }
-        pub fn wait(&mut self) -> io::Result<bool> {
-            Ok(self.0.wait()?.success())
+        pub fn wait(&mut self) -> io::Result<i64> {
+            Ok(code(self.0.wait()?))
         }
+    }
+    /// The exit code, or minus the signal that ended the process.
+    fn code(s: std::process::ExitStatus) -> i64 {
+        use std::os::unix::process::ExitStatusExt;
+        s.code().map(|c| c as i64).unwrap_or_else(|| -(s.signal().unwrap_or(0) as i64))
     }
 
     pub fn spawn(spec: &Spec) -> io::Result<(Process, Guard)> {

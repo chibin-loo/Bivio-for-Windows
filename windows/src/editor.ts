@@ -37,6 +37,8 @@ const theme = EditorView.theme({
 
 export interface EditorHooks {
   onChange: () => void;
+  /** Ctrl+click (⌘-click on macOS) on a line: show it in the PDF. */
+  onShowInPdf?: (line: number) => void;
 }
 
 export class SourceEditor {
@@ -55,6 +57,16 @@ export class SourceEditor {
       StreamLanguage.define(stexMath), syntaxHighlighting(highlight), theme, EditorView.lineWrapping,
       EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "off", autocapitalize: "off" }),
       keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
+      EditorView.domEventHandlers({
+        mousedown: (e, view) => {
+          if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.button !== 0 || !hooks.onShowInPdf) return false;
+          const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+          if (pos === null) return false;
+          e.preventDefault();
+          hooks.onShowInPdf(view.state.doc.lineAt(pos).number);
+          return true;
+        },
+      }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged && !this.suppress) hooks.onChange();
       }),
@@ -78,6 +90,11 @@ export class SourceEditor {
     this.suppress = true;
     this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text }, selection: { anchor: head } });
     this.suppress = false;
+  }
+
+  /** The line the cursor is on. */
+  get cursorLine() {
+    return this.view.state.doc.lineAt(this.view.state.selection.main.head).number;
   }
 
   goToLine(line: number) {

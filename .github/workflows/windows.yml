@@ -133,4 +133,6 @@ jobs:
           "BIVIO_TEXLIVE_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Core tests with ${{ matrix.distribution }}
         working-directory: windows/core
-        run: cargo test --no-fail-fast --test build -- --nocapture
+        run: |
+          cargo build --example knownfolder
+          cargo test --no-fail-fast --test build --test jail -- --nocapture

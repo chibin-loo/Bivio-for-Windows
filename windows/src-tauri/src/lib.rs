@@ -1,7 +1,8 @@
 //! The commands the interface calls. Everything about TeX lives in bivio-core; this file holds
 //! the app's state (the open project, the last good build) and the platform folders.
 
-use bivio_core::{compiler, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
+use bivio_core::synctex::{Hit, ProjectSync, SyncTex};
+use bivio_core::{compiler, procctl, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +18,8 @@ struct AppState {
     last_good: Mutex<Option<PathBuf>>,
     /// One build at a time.
     building: Mutex<()>,
+    /// SyncTeX for the last good build, read on first use: (build folder, parsed).
+    sync: Mutex<Option<(PathBuf, Arc<ProjectSync>)>>,
     generation: AtomicU64,
     /// False while the bundled package cache is being copied into place on first launch.
     cache_ready: Arc<(Mutex<bool>, Condvar)>,
@@ -276,6 +279,62 @@ fn missing_files(r: &compiler::BuildResult, c: &Compiler) -> bool {
             .any(|s| log.contains(s))
 }
 
+/// SyncTeX for the last good build, parsed once per build.
+fn project_sync(state: &AppState) -> Res<Arc<ProjectSync>> {
+    let dir = state.last_good.lock().unwrap().clone().ok_or("No PDF yet.")?;
+    if let Some((d, s)) = state.sync.lock().unwrap().as_ref() {
+        if *d == dir {
+            return Ok(s.clone());
+        }
+    }
+    let (root, main, files) = {
+        let g = state.project.lock().unwrap();
+        let p = g.as_ref().ok_or("No project is open.")?;
+        let main = p.main.clone().ok_or("No main document.")?;
+        let files: Vec<String> = p.list().into_iter().filter(|f| !f.is_dir).map(|f| f.path).collect();
+        (p.root.clone(), main, files)
+    };
+    let stem = main.file_stem().unwrap().to_string_lossy().into_owned();
+    let file = [format!("{stem}.synctex.gz"), format!("{stem}.synctex")].into_iter().map(|n| dir.join(n)).find(|p| p.is_file()).ok_or("This build has no SyncTeX data.")?;
+    let tex = SyncTex::load(&file).map_err(e)?;
+    let build_root = if state.compiler.sandbox && procctl::JAIL_SUPPORTED { BuildFolders::new(&state.builds_root, &root).source() } else { root.clone() };
+    let main_dir = {
+        let g = state.project.lock().unwrap();
+        g.as_ref().map(|p| p.relative(main.parent().unwrap_or(&root))).unwrap_or_default()
+    };
+    let sync = Arc::new(ProjectSync::new(tex, &build_root, &main_dir, &files));
+    *state.sync.lock().unwrap() = Some((dir, sync.clone()));
+    Ok(sync)
+}
+
+/// Where a line of source is in the PDF.
+#[tauri::command]
+async fn sync_forward(app: tauri::AppHandle, path: String, line: u32) -> Res<Option<Hit>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        Ok(project_sync(&state)?.forward(&path, line))
+    })
+    .await
+    .map_err(e)?
+}
+
+#[derive(Serialize)]
+struct SourceSpot {
+    path: String,
+    line: u32,
+}
+
+/// The source line at a point of the PDF (page from 1, PDF points from the top-left).
+#[tauri::command]
+async fn sync_inverse(app: tauri::AppHandle, page: u32, x: f64, y: f64) -> Res<Option<SourceSpot>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        Ok(project_sync(&state)?.inverse(page, x, y).map(|(path, line)| SourceSpot { path, line }))
+    })
+    .await
+    .map_err(e)?
+}
+
 #[tauri::command]
 fn cancel_build(state: State<AppState>) {
     state.compiler.cancel.cancel();
@@ -401,6 +460,7 @@ pub fn run() {
                 builds_root: app.path().app_cache_dir()?.join("builds"),
                 last_good: Mutex::new(None),
                 building: Mutex::new(()),
+                sync: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 cache_ready: ready,
                 resources,
@@ -430,6 +490,8 @@ pub fn run() {
             build_log_path,
             selftest_path,
             selftest_finish,
+            sync_forward,
+            sync_inverse,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bivio");

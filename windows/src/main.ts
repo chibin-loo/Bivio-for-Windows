@@ -44,7 +44,7 @@ let lastBuild: Build | null = null;
 let viewing: string | null = null; // a PDF from Files shown instead of the document's
 let collapsed = new Set<string>();
 
-const hooks = { onChange: () => edited() };
+const hooks = { onChange: () => edited(), onShowInPdf: (line: number) => showInPdf(line) };
 const editor = new SourceEditor($("editor"), hooks);
 const pdf = new PdfView($("pdf-scroll"), $("pdf-pages"), $("pdf-empty"));
 
@@ -399,6 +399,32 @@ async function jumpTo(file: string, line: number) {
   editor.goToLine(line);
 }
 
+// ── SyncTeX ───────────────────────────────────────────────────────────────────────────────
+
+/** Source line → its place in the PDF, highlighted. */
+async function showInPdf(line: number) {
+  if (!current || viewing) return;
+  try {
+    const hit = await invoke<{ page: number; boxes: { x: number; y: number; w: number; h: number }[] } | null>("sync_forward", { path: current, line });
+    if (!hit || !pdf.flash(hit.page, hit.boxes)) status("That line isn't in the PDF.", "");
+  } catch (e) {
+    status(String(e), "");
+  }
+}
+
+/** A point in the PDF → its source line. */
+async function showInSource(page: number, x: number, y: number) {
+  if (viewing) return;
+  try {
+    const spot = await invoke<{ path: string; line: number } | null>("sync_inverse", { page, x, y });
+    if (!spot) return status("No source line for that spot.", "");
+    if (spot.path !== current) await openFile(spot.path);
+    editor.goToLine(spot.line);
+  } catch (e) {
+    status(String(e), "");
+  }
+}
+
 // ── PDFs ──────────────────────────────────────────────────────────────────────────────────
 
 async function viewProjectPdf(path: string) {
@@ -471,6 +497,7 @@ function wire() {
     } catch (e) { showError(e); }
   };
   $("btn-export").onclick = exportPdf;
+  pdf.onDoubleClick(showInSource);
   $("btn-log").onclick = () => toggleLog();
   $("btn-log-close").onclick = () => toggleLog(false);
   $("strip-details").onclick = () => toggleLog(true);
@@ -504,7 +531,7 @@ function wire() {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     const k = e.key.toLowerCase();
     const actions: Record<string, () => void> = {
-      enter: () => compile(), s: () => flush(), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
+      enter: () => compile(), s: () => flush(), j: () => showInPdf(editor.cursorLine), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
       "=": () => pdf.zoomBy(1.2), "+": () => pdf.zoomBy(1.2), "-": () => pdf.zoomBy(1 / 1.2), "0": () => pdf.fit(),
     };
     if (e.shiftKey && k === "o") { e.preventDefault(); chooseTexFile(); return; }
@@ -550,6 +577,19 @@ async function selfTest(out: string) {
   report.pages = pages();
   report.firstStatus = $("status").textContent;
   report.outlineItems = $("outline").children.length;
+  // SyncTeX both ways: a heading's line to the PDF, then a double click there back to the line.
+  const headingLine = editor.text.split("\n").findIndex((l) => l.includes("\\section{")) + 1;
+  report.syncLine = headingLine;
+  await showInPdf(headingLine);
+  report.syncForward = await until(() => document.querySelector(".sync-mark") !== null, 10000);
+  const mark = document.querySelector(".sync-mark") as HTMLElement | null;
+  if (mark) {
+    const r = mark.getBoundingClientRect();
+    mark.parentElement!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: r.left + 12, clientY: r.top + r.height / 2 }));
+    await until(() => Math.abs(editor.cursorLine - headingLine) <= 1, 10000);
+    report.syncInverseLine = editor.cursorLine;
+  }
+  report.syncOk = report.syncForward === true && Math.abs(Number(report.syncInverseLine) - headingLine) <= 1;
   // A mistake after \begin{document}: the strip must explain it and keep the last good PDF.
   const at = editor.text.indexOf("\\begin{document}");
   editor.view.dispatch({ changes: { from: at + "\\begin{document}".length, insert: "\n$\\mathbbx{R}$\n" } });
@@ -557,7 +597,7 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.syncOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 

@@ -16,7 +16,7 @@ fn run(program: &Path, args: &[&str], cwd: &Path, jail: Option<&Jail>, log: &Pat
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     let env = procctl::clean_environment(&[]);
     let mut child = procctl::spawn(&Spec { program, args: &args, cwd, env: &env, log: &file, jail, cpu_seconds: 60, memory_bytes: 1 << 30 }).expect("spawn");
-    let ok = child.wait().unwrap();
+    let ok = child.wait().unwrap() == 0;
     drop(file);
     Run { ok, output: fs::read_to_string(log).unwrap_or_default() }
 }
@@ -135,4 +135,36 @@ fn known_folders_work_when_appdata_is_visible() {
     let _ = fs::remove_file(&probe);
     assert!(!r.output.contains("WBAPPDATA"), "the jail read a file in %APPDATA%: {}", r.output);
     assert!(!listing.output.contains("bivio-jail-probe"), "the jail listed %APPDATA%: {}", listing.output);
+}
+
+/// Diagnostic for TeX Live / MiKTeX in the jail (CI sets BIVIO_TEXLIVE_BIN): runs the engine's
+/// --version jailed with the grants a build gets, and prints what happened.
+#[test]
+fn texlive_engine_starts_in_the_jail() {
+    let Some(tl) = bivio_core::TexLive::find() else {
+        eprintln!("skipping: no TeX Live or MiKTeX");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("log.txt");
+    let pdflatex = tl.tool("pdflatex").unwrap();
+    let jail = Jail {
+        name: format!("Bivio.TestTL.{}", std::process::id()),
+        readable: std::iter::once(tl.root()).chain(tl.support_folders()).collect(),
+        writable: vec![tmp.path().to_path_buf()],
+        executables: vec![pdflatex.clone()],
+        visible: vec![PathBuf::from(std::env::var("APPDATA").unwrap())],
+        network: false,
+    };
+    eprintln!("root {} support {:?}", tl.root().display(), tl.support_folders());
+    let free = run(&pdflatex, &["--version"], tmp.path(), None, &log);
+    eprintln!("free: ok {} {}", free.ok, free.output.lines().next().unwrap_or(""));
+    let file = File::create(&log).unwrap();
+    let args = vec!["--version".to_string()];
+    let env = procctl::clean_environment(&[]);
+    let mut child = procctl::spawn(&Spec { program: &pdflatex, args: &args, cwd: tmp.path(), env: &env, log: &file, jail: Some(&jail), cpu_seconds: 60, memory_bytes: 1 << 30 }).expect("spawn");
+    let code = child.wait().unwrap();
+    drop(file);
+    eprintln!("jailed: exit {} output: {}", procctl::describe_exit(code), fs::read_to_string(&log).unwrap_or_default());
+    assert_eq!(code, 0, "pdflatex --version failed in the jail");
 }

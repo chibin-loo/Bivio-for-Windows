@@ -257,6 +257,7 @@ dependencies = [
 name = "bivio-core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libc",
  "once_cell",
  "regex",
