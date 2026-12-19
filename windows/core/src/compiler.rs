@@ -278,6 +278,9 @@ pub struct Compiler {
     /// Run the built-in compiler in the build sandbox (Windows AppContainer). Where there is no
     /// sandbox (Linux, for development) it runs without one.
     pub sandbox: bool,
+    /// The user chose to run MiKTeX without the sandbox, which it can't run in yet (it stops
+    /// finding a usable temporary folder and its registry settings in an app container).
+    pub miktex_unsandboxed: bool,
 }
 
 /// A short stable name for a path (FNV-1a), for per-project folders.
@@ -296,6 +299,12 @@ impl Compiler {
             Engine::Builtin => self.tectonic.as_deref().map(is_executable).unwrap_or(false),
             _ => self.texlive.as_ref().map(|t| t.has(e)).unwrap_or(false),
         }
+    }
+
+    /// Whether a build with this engine runs in the sandbox.
+    pub fn sandboxed(&self, engine: Engine) -> bool {
+        let miktex = engine != Engine::Builtin && self.texlive.as_ref().map(|t| t.is_miktex()).unwrap_or(false);
+        self.sandbox && procctl::JAIL_SUPPORTED && !(miktex && self.miktex_unsandboxed)
     }
 
     /// True when the built-in compiler's cache holds nothing yet, so a build can't work offline.
@@ -319,7 +328,11 @@ impl Compiler {
         fs::create_dir_all(&temporary)?;
         // In the sandbox the compiler reads a copy of the project, never the project itself, so no
         // permission on the user's own files is ever changed.
-        let jailed = self.sandbox && procctl::JAIL_SUPPORTED;
+        let jailed = self.sandboxed(req.engine);
+        if jailed && req.engine != Engine::Builtin && self.texlive.as_ref().map(|t| t.is_miktex()).unwrap_or(false) {
+            let log = "MiKTeX can't run inside Bivio's build sandbox yet: it stops when it can't find its temporary folder and registry settings there.\n".to_string();
+            return Ok(BuildResult::finish(false, None, log, start, false, Some(Failure::Launch)));
+        }
         // What the sandbox may read and write besides the project copy and the output folder.
         let mut extra_readable: Vec<PathBuf> = Vec::new();
         let mut extra_writable: Vec<PathBuf> = Vec::new();

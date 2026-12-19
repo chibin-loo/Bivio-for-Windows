@@ -18,7 +18,7 @@ interface Issue { file: string; line: number; message: string; severity: "error"
 interface Reason { title: string; hint: string; file: string; line: number; moreErrors: number }
 interface Build {
   success: boolean; log: string; seconds: number; issues: Issue[]; cancelled: boolean;
-  reason: Reason | null; summary: string; suggestion: string; generation: number; needsDownload: boolean; needsSandboxAccess: boolean;
+  reason: Reason | null; summary: string; suggestion: string; generation: number; needsDownload: boolean; needsSandboxAccess: boolean; needsMiktexChoice: boolean;
 }
 
 const SAVE_DELAY = 400; // Sources/Tuning.swift: Editing.autosaveDelay
@@ -522,6 +522,7 @@ function showStrip(b: Build) {
   }
   $("strip-download").classList.toggle("hidden", !b.needsDownload);
   $("strip-allow").classList.toggle("hidden", !b.needsSandboxAccess);
+  $("strip-miktex").classList.toggle("hidden", !b.needsMiktexChoice);
   strip.classList.remove("hidden");
 }
 
@@ -646,6 +647,17 @@ function wire() {
   $("btn-log-close").onclick = () => toggleLog(false);
   $("strip-details").onclick = () => toggleLog(true);
   $("strip-download").onclick = () => compile(true);
+  $("strip-miktex").onclick = async () => {
+    const yes = await ask(
+      "Bivio normally compiles in a sandbox, so a document or package can't read your other files or change them. " +
+        "MiKTeX can't run in that sandbox yet. Without it, a document you compile could read any file you can and write anywhere you can.\n\n" +
+        "Only do this for documents you trust. You can switch back by choosing another compiler.",
+      { title: "Run MiKTeX without the sandbox?", kind: "warning", okLabel: "Run without sandbox", cancelLabel: "Cancel" },
+    );
+    if (!yes) return;
+    await invoke("set_miktex_without_sandbox", { allowed: true });
+    compile();
+  };
   $("strip-allow").onclick = async () => {
     status("Waiting for Windows to approve…", "busy");
     try {

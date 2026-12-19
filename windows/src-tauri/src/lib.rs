@@ -26,6 +26,8 @@ struct AppState {
     /// False while the bundled package cache is being copied into place on first launch.
     cache_ready: Arc<(Mutex<bool>, Condvar)>,
     resources: PathBuf,
+    /// App settings that live outside the window (settings.json in the app's config folder).
+    settings_path: PathBuf,
     /// A file or folder passed on the command line (Open With, double-click on a .tex).
     startup_path: Option<String>,
 }
@@ -66,6 +68,8 @@ struct BuildOutcome {
     needs_download: bool,
     /// TeX Live can't start in the sandbox until app containers may read it: offer Allow.
     needs_sandbox_access: bool,
+    /// MiKTeX can't run in the sandbox: offer to run it without, if the user chooses.
+    needs_miktex_choice: bool,
 }
 
 type Res<T> = Result<T, String>;
@@ -274,6 +278,7 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
         texlive_data: state.compiler.texlive_data.clone(),
         cancel: state.compiler.cancel.clone(),
         sandbox: state.compiler.sandbox,
+        miktex_unsandboxed: settings_value(&state.settings_path, "miktexWithoutSandbox").and_then(|v| v.as_bool()).unwrap_or(false),
     };
     let folders = BuildFolders::new(&state.builds_root, &root);
     let previous = state.last_good.lock().unwrap().clone();
@@ -295,7 +300,8 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
     }
     let needs_download = engine == Engine::Builtin && !allow_downloads && !result.success && !result.cancelled && missing_files(&result, &compiler);
     let needs_sandbox_access = cfg!(windows) && engine != Engine::Builtin && result.log.contains("Can't get long name for");
-    Ok(BuildOutcome { result, generation, needs_download, needs_sandbox_access })
+    let needs_miktex_choice = result.log.contains("MiKTeX can't run inside Bivio's build sandbox");
+    Ok(BuildOutcome { result, generation, needs_download, needs_sandbox_access, needs_miktex_choice })
 }
 
 /// Did the built-in compiler stop because a file isn't in its cache?
@@ -384,6 +390,22 @@ async fn recognize_symbol(strokes: Vec<Vec<bivio_core::symbols::InkPoint>>) -> R
     tauri::async_runtime::spawn_blocking(move || Ok(symbol_library()?.recognize(&strokes, 60).into_iter().map(|m| m.index).collect()))
         .await
         .map_err(e)?
+}
+
+fn settings_value(path: &Path, key: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?.get(key).cloned()
+}
+
+/// Remembers the user's choice to run MiKTeX without the sandbox (or to stop).
+#[tauri::command]
+fn set_miktex_without_sandbox(state: State<AppState>, allowed: bool) -> Res<()> {
+    let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&state.settings_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    all.insert("miktexWithoutSandbox".into(), serde_json::Value::Bool(allowed));
+    if let Some(dir) = state.settings_path.parent() {
+        std::fs::create_dir_all(dir).map_err(e)?;
+    }
+    bivio_core::project::write_atomic(&state.settings_path, serde_json::to_string_pretty(&all).map_err(e)?.as_bytes()).map_err(e)
 }
 
 /// The one-time step that lets Bivio's sandbox run TeX Live (Windows asks for approval).
@@ -538,6 +560,7 @@ pub fn run() {
                 texlive_data: data.join("TeXLive"),
                 cancel: CancelHandle::default(),
                 sandbox: true,
+                miktex_unsandboxed: false,
             };
             app.manage(bridge::Pending::default());
             bridge::start(app.handle().clone());
@@ -551,6 +574,7 @@ pub fn run() {
                 generation: AtomicU64::new(0),
                 cache_ready: ready,
                 resources,
+                settings_path: app.path().app_config_dir()?.join("settings.json"),
                 startup_path,
             });
             Ok(())
@@ -585,6 +609,7 @@ pub fn run() {
             recognize_symbol,
             sha256_hex,
             allow_sandbox_access,
+            set_miktex_without_sandbox,
             build_pdf_path,
             bridge::agent_reply,
             bridge::agent_address,

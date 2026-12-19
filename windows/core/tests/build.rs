@@ -14,6 +14,7 @@ fn compiler(dir: &std::path::Path) -> Compiler {
         texlive_data: dir.join("texlive-data"),
         cancel: CancelHandle::default(),
         sandbox: true,
+        miktex_unsandboxed: std::env::var("BIVIO_MIKTEX_UNSANDBOXED").is_ok(),
     }
 }
 
@@ -114,7 +115,7 @@ fn project_paths_stay_inside() {
 fn the_sandbox_stops_a_document_reading_or_writing_outside() {
     let tmp = tempfile::tempdir().unwrap();
     let c = compiler(tmp.path());
-    for engine in engines(&c) {
+    for engine in engines(&c).into_iter().filter(|e| c.sandboxed(*e)) {
         let root = tmp.path().join(format!("attack-{}", engine.id()));
         let outside = tmp.path().join(format!("outside-{}", engine.id()));
         fs::create_dir_all(&root).unwrap();
@@ -160,4 +161,22 @@ fn sandboxed_offline_build_of_the_sample_report() {
     let r = build(&c, &root, Engine::Builtin, false);
     assert!(r.success, "{}\n{}", r.summary, r.log);
     assert!(!r.log.contains("\\source\\") && !r.log.contains("/source/"), "the log should name the project, not the sandbox's copy");
+}
+
+/// Without the user's choice, Bivio doesn't run MiKTeX unsandboxed: the build says why instead.
+#[cfg(windows)]
+#[test]
+fn miktex_needs_the_users_choice_to_run_unsandboxed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = Compiler { miktex_unsandboxed: false, ..compiler(tmp.path()) };
+    if !c.texlive.as_ref().map(|t| t.is_miktex()).unwrap_or(false) {
+        eprintln!("skipping: not MiKTeX");
+        return;
+    }
+    let root = tmp.path().join("p");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.tex"), "\\documentclass{article}\\begin{document}x\\end{document}\n").unwrap();
+    let r = build(&c, &root, Engine::Pdflatex, false);
+    assert!(!r.success);
+    assert_eq!(r.reason.unwrap().title, "MiKTeX can't run in Bivio's sandbox yet");
 }

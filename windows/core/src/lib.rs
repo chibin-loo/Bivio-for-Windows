@@ -4,6 +4,7 @@
 pub mod compiler;
 pub mod diagnostics;
 pub mod procctl;
+pub mod packages;
 pub mod project;
 pub mod reasons;
 pub mod symbols;

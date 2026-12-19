@@ -48,6 +48,9 @@ pub fn for_build(success: bool, cancelled: bool, failure: Option<Failure>, log: 
             return Some(r("The build ran past its time limit and was stopped", "A command that calls itself, or a loop, is the usual cause. Check your latest edits."))
         }
         Some(Failure::Launch) => {
+            if log.contains("MiKTeX can't run inside Bivio's build sandbox") {
+                return Some(r("MiKTeX can't run in Bivio's sandbox yet", "Choose XeLaTeX (built-in) or TeX Live, or let MiKTeX run without the sandbox (less safe)."));
+            }
             if log.contains("needs TeX Live") {
                 return Some(r("TeX Live isn't installed", INSTALL_TEXLIVE));
             }

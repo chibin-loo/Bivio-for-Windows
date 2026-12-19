@@ -172,4 +172,4 @@ jobs:
         shell: pwsh
         run: |
           $exe = (cargo test --no-run --test build --message-format=json | ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq "build" }).executable
-          ../scripts/run-as-standard-user.ps1 -Program $exe -Arguments "--nocapture --test-threads=1" -Environment @{ BIVIO_TEXLIVE_BIN = $env:BIVIO_TEXLIVE_BIN }
+          ../scripts/run-as-standard-user.ps1 -Program $exe -Arguments "--nocapture --test-threads=1" -Environment @{ BIVIO_TEXLIVE_BIN = $env:BIVIO_TEXLIVE_BIN; BIVIO_MIKTEX_UNSANDBOXED = "1" }

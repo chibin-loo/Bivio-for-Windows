@@ -75,3 +75,9 @@ fn texlive_needs_sandbox_access() {
     let r = reasons::for_build(false, false, Some(Failure::Compiler), "(null): fatal: Can't get long name for C:\\texlive.\n", &[]).unwrap();
     assert!(r.title.contains("one-time permission"));
 }
+
+#[test]
+fn miktex_outside_the_sandbox_needs_a_choice() {
+    let r = reasons::for_build(false, false, Some(Failure::Launch), "MiKTeX can't run inside Bivio's build sandbox yet: ...", &[]).unwrap();
+    assert_eq!(r.title, "MiKTeX can't run in Bivio's sandbox yet");
+}
