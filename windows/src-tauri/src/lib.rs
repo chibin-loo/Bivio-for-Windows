@@ -1,6 +1,8 @@
 //! The commands the interface calls. Everything about TeX lives in bivio-core; this file holds
 //! the app's state (the open project, the last good build) and the platform folders.
 
+mod bridge;
+
 use bivio_core::synctex::{Hit, ProjectSync, SyncTex};
 use bivio_core::{compiler, procctl, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
 use serde::Serialize;
@@ -381,6 +383,21 @@ async fn recognize_symbol(strokes: Vec<Vec<bivio_core::symbols::InkPoint>>) -> R
         .map_err(e)?
 }
 
+/// SHA-256 of text, hex: agents check edits against it (as on macOS).
+#[tauri::command]
+fn sha256_hex(text: String) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The last good build's PDF, for agents.
+#[tauri::command]
+fn build_pdf_path(state: State<AppState>) -> Option<String> {
+    let main = state.project.lock().unwrap().as_ref().and_then(|p| p.main.clone())?;
+    let dir = state.last_good.lock().unwrap().clone()?;
+    Some(dir.join(format!("{}.pdf", main.file_stem()?.to_string_lossy())).to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 fn cancel_build(state: State<AppState>) {
     state.compiler.cancel.cancel();
@@ -500,6 +517,8 @@ pub fn run() {
                 cancel: CancelHandle::default(),
                 sandbox: true,
             };
+            app.manage(bridge::Pending::default());
+            bridge::start(app.handle().clone());
             app.manage(AppState {
                 project: Mutex::new(None),
                 compiler,
@@ -542,6 +561,10 @@ pub fn run() {
             sync_forward,
             sync_inverse,
             recognize_symbol,
+            sha256_hex,
+            build_pdf_path,
+            bridge::agent_reply,
+            bridge::agent_address,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bivio");

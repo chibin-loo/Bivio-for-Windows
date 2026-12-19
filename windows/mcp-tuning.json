@@ -1,0 +1,22 @@
+{
+  "_source": "Values from Sources/Tuning.swift for building the MCP server without the macOS app (Windows CI). scripts/build.sh writes MCP/tuning.json from Tuning.swift itself.",
+  "agents": {
+    "appLaunchRetrySeconds": 0.25,
+    "appLaunchWaitSeconds": 10,
+    "maxBuildLogCharacters": 200000,
+    "maxCoordinate": 1000000,
+    "maxEditsPerCall": 1000,
+    "maxPointsPerStroke": 2048,
+    "maxQueryCharacters": 1000,
+    "maxRequestBytes": 4194304,
+    "maxResponseBytes": 8388608,
+    "maxSearchResults": 100,
+    "maxSourceBytes": 2000000,
+    "maxStrokes": 32,
+    "maxSymbolMatches": 50,
+    "replyWaitSeconds": 185,
+    "requestLifetimeSeconds": 180
+  },
+  "editing": { "maxFontSize": 32, "minFontSize": 10 },
+  "preview": { "maxZoom": 4, "minZoom": 0.25 }
+}

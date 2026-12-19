@@ -11,6 +11,8 @@ export interface Box { x: number; y: number; w: number; h: number }
 export class PdfView {
   /** CSS pixels per PDF point, per page (index 0 is page 1). */
   private scales: number[] = [];
+  /** Page heights in PDF points (index 0 is page 1). */
+  private heights: number[] = [];
   private zoom = 1; // relative to fit-width
   private data: Uint8Array | null = null;
   private renderId = 0;
@@ -36,6 +38,19 @@ export class PdfView {
     this.data = null;
     this.pages.replaceChildren();
     this.empty.classList.remove("hidden");
+  }
+
+  pageHeight(page: number): number | null {
+    return this.heights[page - 1] ?? null;
+  }
+
+  get zoomState() {
+    return { zoom: this.zoom, fit: this.zoom === 1 };
+  }
+
+  setZoom(z: number) {
+    this.zoom = Math.min(5, Math.max(0.25, z));
+    this.rerender();
   }
 
   zoomBy(factor: number) {
@@ -96,6 +111,7 @@ export class PdfView {
       const ratio = window.devicePixelRatio || 1;
       const holder = document.createElement("div");
       const scales: number[] = [];
+      const heights: number[] = [];
       const ratioY = this.scroller.scrollHeight > this.scroller.clientHeight ? this.scroller.scrollTop / (this.scroller.scrollHeight - this.scroller.clientHeight) : 0;
       const scrollLeft = this.scroller.scrollLeft;
       for (let n = 1; n <= doc.numPages; n++) {
@@ -120,9 +136,11 @@ export class PdfView {
         wrap.appendChild(canvas);
         holder.appendChild(wrap);
         scales.push(scale);
+        heights.push(base.height);
       }
       this.pages.replaceChildren(...Array.from(holder.childNodes));
       this.scales = scales;
+      this.heights = heights;
       this.empty.classList.add("hidden");
       const max = this.scroller.scrollHeight - this.scroller.clientHeight;
       this.scroller.scrollTop = ratioY * max;

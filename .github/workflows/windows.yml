@@ -84,6 +84,20 @@ jobs:
           Copy-Item $report selftest\
           Get-Content $report | Out-Host
           if (-not (Get-Content $report | ConvertFrom-Json).ok) { throw "The self-test failed" }
+      - name: Assistant tools through the MCP server
+        shell: pwsh
+        run: |
+          Push-Location MCP
+          npm ci --silent
+          Copy-Item ..\windows\mcp-tuning.json tuning.json
+          Pop-Location
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic" } | Select-Object -First 1
+          $sample = "$env:RUNNER_TEMP\Agent Report"
+          Copy-Item -Recurse "Examples\Sample Report" $sample
+          $env:BIVIO_OPEN = $sample
+          $app = Start-Process $exe.FullName -PassThru
+          try { node MCP/tests/windows-smoke.mjs --project $sample; if ($LASTEXITCODE -ne 0) { throw "The assistant smoke test failed" } }
+          finally { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
       - if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

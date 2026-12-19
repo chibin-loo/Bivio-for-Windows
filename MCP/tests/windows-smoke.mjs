@@ -1,0 +1,118 @@
+// Drives the running Windows (or Linux) app through the real MCP server, the way an assistant
+// would: the core of MCP/tests/integration.mjs for the tools this port supports.
+//   node MCP/tests/windows-smoke.mjs --project <folder the app has open> [--socket <pipe or socket>]
+// Without --socket the server's default address is used, which checks it matches the app's.
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const arg = (n) => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : undefined; };
+const socket = arg('--socket'), project = arg('--project');
+const here = path.dirname(fileURLToPath(import.meta.url));
+const server = path.join(here, '../server.mjs');
+const client = new Client({ name: 'bivio-windows-smoke', version: '1' });
+await client.connect(new StdioClientTransport({ command: process.execPath, args: socket ? [server, '--socket', socket] : [server], stderr: 'inherit' }));
+const passed = [];
+const record = (what) => { passed.push(what); console.log('ok -', what); };
+let session;
+async function tool(name, args = {}, expectedError) {
+  const withSession = ['get_state', 'open_project', 'create_project'].includes(name) ? args : { session_id: session, ...args };
+  const result = await client.callTool({ name, arguments: withSession });
+  const data = result.structuredContent ?? JSON.parse(result.content[0].text);
+  if (expectedError) {
+    assert.equal(result.isError, true, `${name} must fail with ${expectedError}: ${JSON.stringify(data)}`);
+    assert.equal(data.error.code, expectedError, JSON.stringify(data));
+    return data;
+  }
+  assert.ok(!result.isError, `${name}: ${JSON.stringify(data)}`);
+  return data;
+}
+
+// The app may still be opening the project.
+let state;
+for (let i = 0; i < 120; i++) {
+  try { state = await tool('get_state'); if (state.project_path && state.last_build) break; } catch { /* not listening yet */ }
+  await new Promise((r) => setTimeout(r, 500));
+}
+assert.ok(state?.project_path, 'the app never reported an open project');
+session = state.session_id;
+assert.equal(path.resolve(state.project_path).toLowerCase(), path.resolve(project).toLowerCase());
+assert.equal(state.main_document, 'report.tex');
+record(`get_state: ${state.project_name}, engine ${state.engine}, engines ${state.engines.join(',')}`);
+
+await tool('set_options', { auto: false });
+const read = await tool('read_file', { path: 'report.tex' });
+assert.equal(read.source, 'editor');
+const before = '\\author{Sample Report}', after = '\\author{Agent Report}';
+const start = read.text.indexOf(before);
+assert.ok(start >= 0, 'author line missing');
+await tool('apply_edit', { path: 'report.tex', expected_sha256: '0'.repeat(64), edits: [{ start_utf16: 0, length_utf16: 0, text: 'x' }] }, 'CONTENT_CONFLICT');
+await tool('apply_edit', { path: 'report.tex', expected_sha256: read.sha256, edits: [{ start_utf16: 0, length_utf16: 3, text: 'x' }, { start_utf16: 1, length_utf16: 1, text: 'y' }] }, 'OVERLAPPING_EDITS');
+await tool('apply_edit', { path: 'report.tex', expected_sha256: read.sha256, edits: [{ start_utf16: read.text.length + 1, length_utf16: 1, text: 'x' }] }, 'INVALID_RANGE');
+const edited = await tool('apply_edit', { path: 'report.tex', expected_sha256: read.sha256, edits: [{ start_utf16: start, length_utf16: before.length, text: after }] });
+assert.equal(edited.source, 'editor');
+assert.ok((await tool('read_file', { path: 'report.tex' })).text.includes(after));
+record('apply_edit changes the live editor and refuses stale, overlapping and out-of-range edits');
+
+for (const bad of ['../outside.txt', '.bivio/project.json', path.join(path.dirname(project), 'elsewhere.txt')]) await tool('read_file', { path: bad }, 'OUTSIDE_PROJECT');
+await tool('create_file', { path: '../escape.tex', text: 'x' }, 'OUTSIDE_PROJECT');
+record('paths outside the project and project data are refused');
+
+await tool('save_file');
+assert.ok((await fs.readFile(path.join(project, 'report.tex'), 'utf8')).includes(after));
+const built = await tool('compile');
+assert.equal(built.success, true, JSON.stringify(built));
+assert.equal((await tool('get_state')).pdf_current, true);
+record(`save_file and compile (${built.seconds.toFixed(1)} s)`);
+
+const lines = (await tool('read_file', { path: 'report.tex' })).text.split('\n');
+const heading = lines.findIndex((l) => l.includes('\\section{')) + 1;
+const jump = await tool('jump_to_pdf', { path: 'report.tex', line: heading });
+assert.equal(jump.page, 1);
+const back = await tool('jump_to_source', { page: jump.page, x: jump.x + 5, y: jump.y + jump.height / 2 });
+assert.equal(back.path, 'report.tex');
+assert.ok(Math.abs(back.line - heading) <= 1, `jump_to_source gave line ${back.line}, expected ${heading}`);
+record(`SyncTeX through the agent: line ${heading} -> page ${jump.page} -> line ${back.line}`);
+
+await tool('create_file', { path: 'notes/agent.txt', text: 'From an agent.\n' });
+const copy = await tool('duplicate_file', { path: 'notes/agent.txt' });
+assert.equal(copy.path, 'notes/agent copy.txt');
+const renamed = await tool('rename_file', { path: copy.path, new_name: 'renamed.txt' });
+assert.equal(renamed.path, 'notes/renamed.txt');
+const files = (await tool('list_files')).files.map((f) => f.path);
+assert.ok(files.includes('notes/agent.txt') && files.includes('notes/renamed.txt') && !files.includes('notes/agent copy.txt'));
+record('create_file, duplicate_file, rename_file, list_files');
+
+const arrow = [[{ x: 10, y: 50 }, { x: 60, y: 50 }, { x: 110, y: 50 }], [{ x: 90, y: 35 }, { x: 110, y: 50 }, { x: 90, y: 65 }]];
+const matches = (await tool('recognize_symbol', { strokes: arrow, limit: 10 })).matches;
+assert.ok(matches.some((m) => m.command.includes('rightarrow')), JSON.stringify(matches.map((m) => m.command)));
+assert.ok((await tool('search_symbols', { query: 'infty' })).symbols.some((s) => s.command === '\\infty'));
+record('recognize_symbol and search_symbols');
+
+const broken = await tool('read_file', { path: 'report.tex' });
+const at = broken.text.indexOf('\\maketitle');
+await tool('apply_edit', { path: 'report.tex', expected_sha256: broken.sha256, edits: [{ start_utf16: at, length_utf16: 0, text: '\\undefinedAgentCommand\n' }] });
+const failed = await tool('compile');
+assert.equal(failed.success, false);
+assert.ok(failed.issues.some((i) => i.file.includes('report')), JSON.stringify(failed.issues));
+assert.ok((await tool('get_build_log')).log.includes('undefinedAgentCommand'));
+await tool('export_pdf', {}, 'BUILD_FAILED');
+const fixed = await tool('read_file', { path: 'report.tex' });
+await tool('apply_edit', { path: 'report.tex', expected_sha256: fixed.sha256, edits: [{ start_utf16: at, length_utf16: '\\undefinedAgentCommand\n'.length, text: '' }] });
+const exported = await tool('export_pdf');
+assert.equal(path.resolve(exported.path).toLowerCase(), path.resolve(project, 'report.pdf').toLowerCase());
+record('a failed build reports its issue and log; export_pdf refuses it, then builds and exports once fixed');
+
+const engines = (await tool('get_state')).engines;
+if (!engines.includes('lualatex')) await tool('set_options', { engine: 'lualatex' }, 'ENGINE_UNAVAILABLE');
+await tool('get_settings', {}, 'UNSUPPORTED');
+const stale = await client.callTool({ name: 'list_files', arguments: { session_id: '00000000-0000-4000-8000-000000000000' } });
+assert.equal(stale.isError, true);
+record('unavailable engines, unsupported tools and stale sessions are refused');
+
+console.log(`\nAgent smoke test: ${passed.length} checks passed.`);
+await client.close();
+process.exit(0);

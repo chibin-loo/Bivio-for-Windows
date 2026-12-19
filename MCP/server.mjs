@@ -14,7 +14,12 @@ const {agents:A,editing:E,preview:P}=tuning;
 
 const arg = name => { const i=process.argv.indexOf(name); return i>=0 ? process.argv[i+1] : undefined; };
 const explicitSocket=arg('--socket') ?? process.env.LATEX_BIVIO_SOCKET;
-const socketPath=explicitSocket ?? path.join(os.homedir(),'Library/Application Support/Bivio/Agent/bivio.sock');
+// macOS: a private socket in Application Support. Windows: the app's named pipe for this user.
+// Linux (development builds): a private socket in the runtime folder.
+const defaultSocket=process.platform==='win32'?`\\\\.\\pipe\\bivio-agent-${os.userInfo().username}`
+ :process.platform==='darwin'?path.join(os.homedir(),'Library/Application Support/Bivio/Agent/bivio.sock')
+ :path.join(process.env.XDG_RUNTIME_DIR??path.join(os.homedir(),'.local/share/bivio'),'bivio-agent.sock');
+const socketPath=explicitSocket ?? defaultSocket;
 const appPath=arg('--app') ?? path.join(os.homedir(),'Applications/Bivio.app');
 const run=promisify(execFile);
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -48,7 +53,9 @@ function exchange(method,params,signal) {
 async function callApp(method,params,signal) {
   try{return await exchange(method,params,signal);}
   catch(error){
-    if(explicitSocket || !error.beforeConnect || !['ENOENT','ECONNREFUSED'].includes(error.code))throw error;
+    if(!error.beforeConnect || !['ENOENT','ECONNREFUSED'].includes(error.code))throw error;
+    // Opening the app for the agent is macOS-only; elsewhere the user opens Bivio.
+    if(explicitSocket || process.platform!=='darwin')throw Object.assign(new Error('Bivio is not running. Open it and retry.'),{code:'APP_UNAVAILABLE'});
     // Only retry connections that failed before sending any operation.
     launching ??= run('/usr/bin/open',['-g','-a',appPath]).finally(()=>{launching=undefined;});
     await launching;

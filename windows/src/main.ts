@@ -8,6 +8,7 @@ import { SourceEditor } from "./editor";
 import { PdfView } from "./pdf";
 import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
+import { startAgent } from "./agent";
 
 type Engine = "builtin" | "pdflatex" | "lualatex" | "xelatex";
 interface FileEntry { path: string; isDir: boolean; depth: number }
@@ -42,6 +43,19 @@ let saveTimer = 0;
 let building = false;
 let buildAgain = false;
 let lastBuild: Build | null = null;
+/** Edits since the last successful build: the PDF doesn't show them yet. */
+let pdfStale = true;
+let editCount = 0;
+/** Changes with each project opened, so assistants notice they're talking about another one. */
+let sessionId = newId();
+
+function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
 let viewing: string | null = null; // a PDF from Files shown instead of the document's
 let collapsed = new Set<string>();
 
@@ -94,6 +108,8 @@ async function openPath(path: string, command = "open_project") {
 
 async function show(info: ProjectInfo) {
   project = info;
+  sessionId = newId();
+  pdfStale = true;
   prefs.last = info.root;
   current = null;
   viewing = null;
@@ -237,16 +253,19 @@ function moved(path: string | null, from: string, to: string) {
   return path;
 }
 
-async function moveEntry(from: string, to: string) {
+/** Renames or moves a file, keeping the open file and viewed PDF pointed at it. Throws. */
+async function renameTo(from: string, to: string) {
   if (from === to) return;
   await flush();
-  try {
-    project = await invoke<ProjectInfo>("rename_entry", { from, to });
-    current = moved(current, from, to);
-    viewing = moved(viewing, from, to);
-    if (current) $("editor-file").textContent = current;
-    renderFiles();
-  } catch (e) { showError(e); }
+  project = await invoke<ProjectInfo>("rename_entry", { from, to });
+  current = moved(current, from, to);
+  viewing = moved(viewing, from, to);
+  if (current) $("editor-file").textContent = current;
+  renderFiles();
+}
+
+async function moveEntry(from: string, to: string) {
+  try { await renameTo(from, to); } catch (e) { showError(e); }
 }
 
 /** Rename: type the new name in place of the old one; Return renames, Escape cancels. */
@@ -360,6 +379,8 @@ async function openFile(path: string) {
 
 function edited() {
   dirty = true;
+  pdfStale = true;
+  editCount++;
   $("editor-state").textContent = "Edited";
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(async () => {
@@ -438,13 +459,13 @@ async function fillEngines() {
   if (project) select.value = project.engine;
 }
 
-async function compile(allowDownloads = false) {
-  if (!project?.main) return;
+async function compile(allowDownloads = false): Promise<Build | null> {
+  if (!project?.main) return null;
   if (building) {
     // A newer build supersedes the running one.
     buildAgain = true;
     invoke("cancel_build");
-    return;
+    return null;
   }
   await flush();
   building = true;
@@ -453,8 +474,10 @@ async function compile(allowDownloads = false) {
   $("btn-compile").classList.add("hidden");
   status(allowDownloads ? "Downloading and compiling…" : "Compiling…", "busy");
   try {
+    const editsBefore = editCount;
     const result = await invoke<Build>("compile", { allowDownloads });
     lastBuild = result;
+    if (result.success && editCount === editsBefore) pdfStale = false;
     if (result.cancelled) {
       status(buildAgain ? "Compiling…" : "Stopped", buildAgain ? "busy" : "");
     } else if (result.success) {
@@ -467,9 +490,11 @@ async function compile(allowDownloads = false) {
     }
     if (!$("log-drawer").classList.contains("hidden")) renderLog();
     if (allowDownloads && result.success) refreshFiles();
+    return result;
   } catch (e) {
     status("Build failed", "bad");
     showError(e);
+    return null;
   } finally {
     building = false;
     $("btn-stop").classList.add("hidden");
@@ -746,8 +771,48 @@ async function selfTest(out: string) {
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 
+function wireAgent() {
+  startAgent({
+    project: () => project,
+    sessionId: () => sessionId,
+    current: () => current,
+    dirty: () => dirty,
+    pdfStale: () => pdfStale,
+    building: () => building,
+    lastBuild: () => lastBuild,
+    auto: () => prefs.auto,
+    setAuto: (on) => { prefs.auto = on; $<HTMLInputElement>("chk-auto").checked = on; },
+    editorText: () => editor.text,
+    selection: () => { const m = editor.view.state.selection.main; return { start: m.from, length: m.to - m.from }; },
+    replaceInEditor: (changes) => editor.view.dispatch({ changes }),
+    flush,
+    diskStamp: () => stamp,
+    open: async (path, create) => {
+      await flush();
+      const info = await invoke<ProjectInfo>(create ? "create_project" : "open_project", { path });
+      await show(info);
+    },
+    openFile: (path) => openFile(path),
+    viewPdf: (path) => viewProjectPdf(path),
+    refresh: () => refreshFiles(),
+    compile: () => compile(),
+    move: (from, to) => renameTo(from, to),
+    setEngine: async (engine) => { project = await invoke<ProjectInfo>("set_engine", { engine }); $<HTMLSelectElement>("sel-engine").value = engine; },
+    setMain: async (path) => { project = await invoke<ProjectInfo>("set_main", { path }); renderFiles(); },
+    zoom: (z) => (z === "fit" ? pdf.fit() : pdf.setZoom(z)),
+    zoomState: () => pdf.zoomState,
+    showLog: (show) => toggleLog(show),
+    logVisible: () => !$("log-drawer").classList.contains("hidden"),
+    pageHeight: (page) => pdf.pageHeight(page),
+    flash: (page, boxes) => { pdf.flash(page, boxes); },
+    goToLine: (line) => editor.goToLine(line),
+    showSymbols: (show) => symbolPanel.toggle(show),
+  });
+}
+
 async function start() {
   wire();
+  wireAgent();
   const selftest = await invoke<string | null>("selftest_path");
   if (selftest) setTimeout(() => selfTest(selftest), 0);
   const startup = await invoke<string | null>("startup_path");

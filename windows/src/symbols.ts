@@ -9,6 +9,8 @@ export interface CatalogSymbol {
   id: string; command: string; package: string; fontenc: string; math: boolean; text: boolean; preview: number[] | null; samples: number;
 }
 const symbols = (catalogData as { symbols: CatalogSymbol[] }).symbols;
+export const catalogSymbol = (i: number) => symbols[i];
+export const symbolCount = () => symbols.length;
 
 export function imports(s: CatalogSymbol): string[] {
   const lines: string[] = [];
