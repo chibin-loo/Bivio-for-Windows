@@ -320,6 +320,25 @@ fn build_log_path(state: State<AppState>) -> Option<String> {
     state.last_good.lock().unwrap().as_ref().map(|d| d.join("compiler-output.txt").to_string_lossy().into_owned())
 }
 
+#[tauri::command]
+fn selftest_path() -> Option<String> {
+    std::env::var("BIVIO_SELFTEST").ok()
+}
+
+/// Writes the self-test report, then quits after a pause that leaves time for a screenshot.
+#[tauri::command]
+fn selftest_finish(app: tauri::AppHandle, path: String, report: String) -> Res<()> {
+    if std::env::var("BIVIO_SELFTEST").ok().as_deref() != Some(path.as_str()) {
+        return Err("Not in self-test mode.".into());
+    }
+    std::fs::write(&path, report).map_err(e)?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        app.exit(0);
+    });
+    Ok(())
+}
+
 /// The bundled Tectonic: beside the app (Tauri puts sidecars there), in the resources, named by
 /// BIVIO_TECTONIC, or on PATH (for development).
 fn find_tectonic(resources: &Path) -> Option<PathBuf> {
@@ -407,6 +426,8 @@ pub fn run() {
             export_pdf,
             reveal,
             build_log_path,
+            selftest_path,
+            selftest_finish,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bivio");

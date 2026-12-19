@@ -533,8 +533,38 @@ function wire() {
   setInterval(watch, WATCH_INTERVAL);
 }
 
+/** BIVIO_SELFTEST: checks the window end to end (used by CI on Windows), writes a report, quits. */
+async function selfTest(out: string) {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const until = async (cond: () => boolean, ms: number) => {
+    const t = Date.now();
+    while (!cond()) {
+      if (Date.now() - t > ms) return false;
+      await sleep(250);
+    }
+    return true;
+  };
+  const pages = () => document.querySelectorAll("#pdf-pages canvas").length;
+  const report: Record<string, unknown> = {};
+  report.pdfRendered = await until(() => pages() > 0, 120000);
+  report.pages = pages();
+  report.firstStatus = $("status").textContent;
+  report.outlineItems = $("outline").children.length;
+  // A mistake after \begin{document}: the strip must explain it and keep the last good PDF.
+  const at = editor.text.indexOf("\\begin{document}");
+  editor.view.dispatch({ changes: { from: at + "\\begin{document}".length, insert: "\n$\\mathbbx{R}$\n" } });
+  report.stripShown = await until(() => !$("strip").classList.contains("hidden"), 60000);
+  report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
+  report.stripLine = $("strip-line").textContent;
+  report.pdfKept = pages() > 0;
+  report.ok = Boolean(report.pdfRendered && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
+}
+
 async function start() {
   wire();
+  const selftest = await invoke<string | null>("selftest_path");
+  if (selftest) setTimeout(() => selfTest(selftest), 0);
   const startup = await invoke<string | null>("startup_path");
   const target = startup ?? prefs.last;
   if (target) {
