@@ -1,7 +1,7 @@
 // The source editor: CodeMirror 6 with LaTeX highlighting, search (Ctrl+F), completion,
 // bracket matching and the system spell checker.
 
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, Prec, type Extension } from "@codemirror/state";
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, highlightSpecialChars, rectangularSelection,
 } from "@codemirror/view";
@@ -11,7 +11,7 @@ import { stexMath } from "@codemirror/legacy-modes/mode/stex";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, snippet } from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
-import { latexCompletions } from "./latex";
+import { latexCompletions, formatCommand } from "./latex";
 
 const highlight = HighlightStyle.define([
   // Colors come from the color scheme (style.css), so Settings changes them without a reload.
@@ -59,6 +59,12 @@ export class SourceEditor {
       highlightActiveLine(), highlightSelectionMatches(),
       StreamLanguage.define(stexMath), syntaxHighlighting(highlight), theme, EditorView.lineWrapping,
       EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "off", autocapitalize: "off" }),
+      // The macOS app's default formatting keys (Shortcuts.swift), ahead of CodeMirror's own.
+      Prec.highest(keymap.of([
+        { key: "Mod-b", run: () => this.runCommand("bold") },
+        { key: "Mod-i", run: () => this.runCommand("italic") },
+        { key: "Mod-/", run: () => this.runCommand("comment") },
+      ])),
       keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
       EditorView.domEventHandlers({
         mousedown: (e, view) => {
@@ -105,6 +111,16 @@ export class SourceEditor {
     const l = doc.line(Math.max(1, Math.min(line, doc.lines)));
     this.view.dispatch({ selection: { anchor: l.from, head: l.to }, effects: EditorView.scrollIntoView(l.from, { y: "center" }) });
     this.view.focus();
+  }
+
+  /** A formatting command (bold, italic, comment, section, …) on the selection; undoable. */
+  runCommand(id: string, range?: { from: number; to: number }) {
+    const sel = range ?? this.view.state.selection.main;
+    const edit = formatCommand(id, this.text, sel.from, sel.to);
+    if (!edit) return false;
+    this.view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: edit.select, scrollIntoView: true });
+    this.view.focus();
+    return true;
   }
 
   /** Inserts a snippet at the cursor ("${}" marks where the cursor ends up). */

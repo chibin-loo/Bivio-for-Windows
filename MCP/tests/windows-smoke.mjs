@@ -67,6 +67,9 @@ const built = await tool('compile');
 assert.equal(built.success, true, JSON.stringify(built));
 assert.equal((await tool('get_state')).pdf_current, true);
 record(`save_file and compile (${built.seconds.toFixed(1)} s)`);
+const pdfText = await tool('get_pdf_text', { page: 1 });
+assert.ok(pdfText.text.includes('Agent Report'), pdfText.text.slice(0, 300));
+record('get_pdf_text reads the new build');
 
 const lines = (await tool('read_file', { path: 'report.tex' })).text.split('\n');
 const heading = lines.findIndex((l) => l.includes('\\section{')) + 1;
@@ -85,6 +88,17 @@ assert.equal(renamed.path, 'notes/renamed.txt');
 const files = (await tool('list_files')).files.map((f) => f.path);
 assert.ok(files.includes('notes/agent.txt') && files.includes('notes/renamed.txt') && !files.includes('notes/agent copy.txt'));
 record('create_file, duplicate_file, rename_file, list_files');
+await tool('create_file', { path: 'notes/run.bat', text: 'echo hi\r\n' });
+await tool('open_external', { path: 'notes/run.bat' }, 'NOT_OPENABLE');
+const sel = await tool('read_file', { path: 'report.tex' });
+const word = sel.text.indexOf('Numerical');
+const bolded = await tool('execute_latex_command', { command: 'bold', expected_sha256: sel.sha256, start_utf16: word, length_utf16: 'Numerical'.length });
+assert.ok((await tool('read_file', { path: 'report.tex' })).text.includes('\\textbf{Numerical}'));
+await tool('execute_latex_command', { command: 'bold', expected_sha256: sel.sha256, start_utf16: 0, length_utf16: 0 }, 'CONTENT_CONFLICT');
+const unbold = await tool('read_file', { path: 'report.tex' });
+const at2 = unbold.text.indexOf('\\textbf{Numerical}');
+await tool('apply_edit', { path: 'report.tex', expected_sha256: unbold.sha256, edits: [{ start_utf16: at2, length_utf16: '\\textbf{Numerical}'.length, text: 'Numerical' }] });
+record('execute_latex_command (hash-checked), and open_external refuses programs and scripts');
 
 const arrow = [[{ x: 10, y: 50 }, { x: 60, y: 50 }, { x: 110, y: 50 }], [{ x: 90, y: 35 }, { x: 110, y: 50 }, { x: 90, y: 65 }]];
 const matches = (await tool('recognize_symbol', { strokes: arrow, limit: 10 })).matches;
@@ -111,6 +125,8 @@ const fixed = await tool('read_file', { path: 'report.tex' });
 await tool('apply_edit', { path: 'report.tex', expected_sha256: fixed.sha256, edits: [{ start_utf16: at, length_utf16: '\\undefinedAgentCommand\n'.length, text: '' }] });
 const exported = await tool('export_pdf');
 assert.equal(path.resolve(exported.path).toLowerCase(), path.resolve(project, 'report.pdf').toLowerCase());
+const info = await tool('get_file_info', { path: 'report.pdf' });
+assert.ok(info.bytes > 0 && info.pages === 4, JSON.stringify(info));
 record('a failed build reports its issue and log; export_pdf refuses it, then builds and exports once fixed');
 
 const settingsBefore = await tool('get_settings');

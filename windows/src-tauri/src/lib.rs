@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::ipc::Response;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 struct AppState {
     project: Mutex<Option<Project>>,
@@ -557,6 +557,39 @@ fn export_pdf(state: State<AppState>) -> Res<String> {
     Ok(dest.to_string_lossy().into_owned())
 }
 
+/// Size and dates of a project file, for assistants.
+#[tauri::command]
+fn file_info(state: State<AppState>, path: String) -> Res<serde_json::Value> {
+    with_project(&state, |p| {
+        let target = p.resolve(&path)?;
+        let meta = std::fs::metadata(&target)?;
+        let ms = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+        Ok(serde_json::json!({
+            "path": path, "bytes": meta.len(), "is_folder": meta.is_dir(),
+            "modified_ms": ms(meta.modified()), "created_ms": ms(meta.created()),
+            "extension": target.extension().map(|e| e.to_string_lossy().to_lowercase()),
+        }))
+    })
+}
+
+/// Kinds of file Bivio will hand to their default app: documents, pictures and text, never a
+/// program or script (on Windows, "open" runs those).
+const OPENABLE: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "svg", "webp", "eps", "ps", "txt", "md", "csv", "tsv", "json", "xml", "yaml", "yml",
+    "tex", "bib", "sty", "cls", "bst", "log", "aux", "docx", "xlsx", "pptx", "odt", "ods", "html", "htm", "rtf", "dat", "m", "py", "r", "jl", "lua",
+];
+
+/// Opens a project file with its default app (for assistants, as on macOS), if it's a document.
+#[tauri::command]
+fn open_external(state: State<AppState>, path: String) -> Res<()> {
+    let target = with_project(&state, |p| p.resolve(&path))?;
+    let ext = target.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !target.is_file() || !OPENABLE.contains(&ext.as_str()) {
+        return Err("NOT_OPENABLE: Only documents, pictures and text files are opened this way, never programs or scripts.".into());
+    }
+    tauri_plugin_opener::open_path(target, None::<&str>).map_err(e)
+}
+
 #[tauri::command]
 fn reveal(state: State<AppState>, path: String) -> Res<()> {
     let target = with_project(&state, |p| if path.is_empty() { Ok(p.root.clone()) } else { p.resolve(&path) })?;
@@ -607,6 +640,17 @@ fn find_tectonic(resources: &Path) -> Option<PathBuf> {
 
 pub fn run() {
     tauri::Builder::default()
+        // One Bivio at a time: opening a .tex file while it runs opens it in the running window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            if let Some(path) = args.iter().skip(1).find(|a| !a.starts_with('-')) {
+                let full = Path::new(&cwd).join(path);
+                let _ = app.emit("open-path", full.to_string_lossy().into_owned());
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -682,6 +726,8 @@ pub fn run() {
             project_file_bytes,
             export_pdf,
             reveal,
+            file_info,
+            open_external,
             build_log_path,
             selftest_path,
             selftest_finish,

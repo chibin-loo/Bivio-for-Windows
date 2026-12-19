@@ -100,3 +100,47 @@ export function latexCompletions(ctx: CompletionContext): CompletionResult | nul
   if (!word || (word.from === word.to && !ctx.explicit)) return null;
   return { from: word.from, options: [...ENV_OPTIONS, ...COMMAND_OPTIONS], validFor: /^\\[A-Za-z{]*$/ };
 }
+
+/** Shortcuts.swift's formatting commands: what goes before and after the selection, and the
+ * placeholder used (and selected) when nothing is. */
+const WRAPS: Record<string, [string, string, string]> = {
+  bold: ["\\textbf{", "}", "text"],
+  italic: ["\\textit{", "}", "text"],
+  math: ["\\(", "\\)", "x"],
+  fraction: ["\\frac{", "}{denominator}", "numerator"],
+  reference: ["\\ref{", "}", "label"],
+  section: ["\\section{", "}\n", "Section title"],
+  equation: ["\\begin{equation}\n    ", "\n\\end{equation}\n", "E = mc^2"],
+  figure: ["\\begin{figure}[htbp]\n    \\centering\n    % \\includegraphics[width=0.8\\linewidth]{figure.pdf}\n    \\caption{", "}\n\\end{figure}\n", "Your caption"],
+  list: ["\\begin{itemize}\n    \\item ", "\n    \\item Second item\n\\end{itemize}\n", "First item"],
+  table: ["\\begin{tabular}{ll}\n    ", " & Value \\\\\n    First & 1 \\\\\n\\end{tabular}\n", "Heading"],
+};
+export const COMMAND_IDS = ["bold", "italic", "comment", "section", "equation", "figure", "list", "table", "math", "fraction", "reference"];
+
+export interface Edit { from: number; to: number; insert: string; select: { anchor: number; head: number } }
+
+/** The edit a formatting command makes to [from, to) of `text`. */
+export function formatCommand(id: string, text: string, from: number, to: number): Edit | null {
+  if (id === "comment") {
+    // Comment or uncomment whole lines, keeping indentation.
+    const start = text.lastIndexOf("\n", from - 1) + 1;
+    const last = to > from ? to - 1 : from;
+    let end = text.indexOf("\n", last);
+    if (end < 0) end = text.length;
+    const lines = text.slice(start, end).split("\n");
+    const nonempty = lines.filter((l) => l.trim());
+    const uncomment = nonempty.length > 0 && nonempty.every((l) => l.trimStart().startsWith("%"));
+    const out = lines.map((l) => {
+      if (!l.trim()) return l;
+      const indent = l.match(/^[ \t]*/)![0];
+      const rest = l.slice(indent.length);
+      return indent + (uncomment ? rest.slice(rest.startsWith("% ") ? 2 : 1) : "% " + rest);
+    }).join("\n");
+    return { from: start, to: end, insert: out, select: { anchor: start, head: start + out.length } };
+  }
+  const wrap = WRAPS[id];
+  if (!wrap) return null;
+  const [before, after, placeholder] = wrap;
+  const inner = to > from ? text.slice(from, to) : placeholder;
+  return { from, to, insert: before + inner + after, select: { anchor: from + before.length, head: from + before.length + inner.length } };
+}

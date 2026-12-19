@@ -99,7 +99,15 @@ jobs:
           $env:BIVIO_OPEN = $sample
           $app = Start-Process $exe.FullName -PassThru
           try { node MCP/tests/windows-smoke.mjs --project $sample; if ($LASTEXITCODE -ne 0) { throw "The assistant smoke test failed" } }
-          finally { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
+          finally { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue; $app.WaitForExit(15000) | Out-Null }
+      - name: One app at a time
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic" } | Select-Object -First 1
+          Copy-Item -Recurse "Examples\Sample Report" "$env:RUNNER_TEMP\First"
+          Copy-Item -Recurse "Examples\Welcome" "$env:RUNNER_TEMP\Second"
+          node MCP/tests/windows-single-instance.mjs $exe.FullName "$env:RUNNER_TEMP\First" "$env:RUNNER_TEMP\Second"
+          if ($LASTEXITCODE -ne 0) { throw "The single-instance test failed" }
       - if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

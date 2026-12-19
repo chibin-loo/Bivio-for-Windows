@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog, message, ask } from "@tauri-apps/plugin-dialog";
 import { SourceEditor } from "./editor";
 import { PdfView } from "./pdf";
@@ -918,10 +919,15 @@ function wireAgent() {
     settings: () => agentSettings(),
     setSettings: (patch) => agentSetSettings(patch),
     showSettings: () => showSettings(),
+    pdfText: (page) => pdf.text(page),
+    pdfPages: (bytes) => PdfView.pageCount(bytes),
+    runCommand: (id, from, to) => { editor.runCommand(id, { from, to }); },
   });
 }
 
 async function start() {
+  // A .tex file opened while Bivio runs (double-click, Open with) comes here.
+  listen<string>("open-path", (e) => openPath(e.payload));
   appearance = await loadAppearance();
   applyAppearance(appearance);
   wire();

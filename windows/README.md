@@ -23,7 +23,7 @@ anyway**. It installs for the current user only, with no administrator rights.
 
 ### Ported from the macOS app
 
-- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, and an outline. Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Edits made by other programs are picked up.
+- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment). Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Edits made by other programs are picked up.
 - **Compiling:** with the bundled Tectonic (XeLaTeX, offline from a package cache that ships with the app), or with TeX Live or MiKTeX. It has the same time limit and Stop as the Mac app, a fresh folder for each build, and the last good PDF stays on screen when a build fails.
 - **The failure strip:** every rule of `BuildReasons.swift`, with a link to the line.
 - **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
@@ -32,14 +32,14 @@ anyway**. It installs for the current user only, with no administrator rights.
 - **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), read what a package does, and add it to the preamble or open its CTAN page.
 - **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
-- **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, and a sample report.
+- **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, a sample report, and one running copy: opening a `.tex` file while Bivio runs opens it in the open window.
 
 ### Not ported yet
 
 - Installing and uninstalling packages from the Packages panel (`PackageInstaller.swift`). With the built-in compiler, a document that needs a package the cache lacks shows **Download and recompile**; TeX Live and MiKTeX have their own package managers.
 - Custom keyboard shortcuts, and the package reading size (stored for assistants, but nothing uses it yet).
-- The shortcut tools, `get_pdf_text`, `get_file_info`, `execute_latex_command` and `open_external`. The bridge answers these with `UNSUPPORTED`.
-- Code signing, auto-update, and a single running copy.
+- The shortcut tools (`list_shortcuts`, `set_shortcut`). The bridge answers these with `UNSUPPORTED`.
+- Code signing and auto-update.
 
 ## The build sandbox on Windows
 
@@ -68,7 +68,7 @@ The macOS app runs the reference C parser inside its sandbox, because a `.syncte
 
 ## Assistants (MCP)
 
-The app listens on `\\.\pipe\bivio-agent-<user name>`. Remote clients are refused, nothing else can take the name first, and app containers (such as the build sandbox) can't open it. On Linux it listens on a private Unix socket. `MCP/server.mjs` finds it by default. The window carries out each request on the live editor, so unsaved text and conflicts behave as on macOS. `MCP/tests/windows-smoke.mjs` drives the installed app through the server in CI.
+The app listens on `\\.\pipe\bivio-agent-<user name>`. Remote clients are refused, nothing else can take the name first, and app containers (such as the build sandbox) can't open it. On Linux it listens on a private Unix socket. `MCP/server.mjs` finds it by default. The window carries out each request on the live editor, so unsaved text and conflicts behave as on macOS. One deliberate difference: `open_external` opens documents, pictures and text only, because on Windows "open" runs a program or script. `MCP/tests/windows-smoke.mjs` drives the installed app through the server in CI.
 
 To build the server without the macOS app, copy `windows/mcp-tuning.json` to `MCP/tuning.json` (on a Mac, `scripts/build.sh` writes it from `Tuning.swift`).
 

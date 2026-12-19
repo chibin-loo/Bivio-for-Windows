@@ -42,6 +42,32 @@ export class PdfView {
     this.empty.classList.remove("hidden");
   }
 
+  /** The text of the PDF shown, or of one page (from 1). */
+  async text(page?: number, limit = 500_000): Promise<{ text: string; pages: number }> {
+    if (!this.data) return { text: "", pages: 0 };
+    const task = pdfjs.getDocument({ data: this.data.slice() });
+    const doc = await task.promise;
+    try {
+      const pages = page ? [page] : Array.from({ length: doc.numPages }, (_, i) => i + 1);
+      let out = "";
+      for (const n of pages) {
+        if (n < 1 || n > doc.numPages) continue;
+        const content = await (await doc.getPage(n)).getTextContent();
+        out += content.items.map((i) => ("str" in i ? i.str + (i.hasEOL ? "\n" : "") : "")).join("") + "\n\f";
+        if (out.length >= limit) break;
+      }
+      return { text: out.slice(0, limit), pages: doc.numPages };
+    } finally {
+      task.destroy();
+    }
+  }
+
+  /** Pages in a PDF file's bytes. */
+  static async pageCount(bytes: ArrayBuffer | Uint8Array): Promise<number> {
+    const task = pdfjs.getDocument({ data: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
+    try { return (await task.promise).numPages; } finally { task.destroy(); }
+  }
+
   /** "Page 3 of 12": the page under the middle of the preview. */
   private updateBadge() {
     if (!this.badge) return;

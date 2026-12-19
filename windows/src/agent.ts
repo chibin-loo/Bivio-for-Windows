@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { search as searchSymbols, imports, catalogSymbol, symbolCount } from "./symbols";
+import { COMMAND_IDS } from "./latex";
 
 export interface AgentProject { root: string; name: string; main: string | null; engine: string; files: { path: string; isDir: boolean }[] }
 export interface AgentBuild {
@@ -48,6 +49,9 @@ export interface AgentContext {
   settings(): Promise<{ settings_sha256: string } & Record<string, unknown>>;
   setSettings(patch: Record<string, unknown>): Promise<unknown>;
   showSettings(): Promise<void>;
+  pdfText(page?: number): Promise<{ text: string; pages: number }>;
+  pdfPages(bytes: ArrayBuffer): Promise<number>;
+  runCommand(id: string, from: number, to: number): void;
 }
 interface Box { x: number; y: number; w: number; h: number }
 
@@ -321,6 +325,38 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       } catch (e) {
         return fail((e as { code?: string }).code ?? "APP_ERROR", String((e as Error).message ?? e));
       }
+    }
+    case "get_pdf_text": {
+      const page = params.page === undefined ? undefined : Number(params.page);
+      const { text, pages } = await ctx.pdfText(page);
+      if (page !== undefined && (page < 1 || page > pages)) fail("INVALID_RANGE", `The PDF has ${pages} pages.`);
+      return { text, pages, page: page ?? null, pdf_current: Boolean(ctx.lastBuild()?.success) && !ctx.pdfStale() && !ctx.dirty() };
+    }
+    case "get_file_info": {
+      const path = relative(ctx, params.path);
+      const info = await call<Record<string, unknown>>("file_info", { path });
+      if (/\.pdf$/i.test(path)) {
+        try { info.pages = await ctx.pdfPages(await invoke<ArrayBuffer>("project_file_bytes", { path })); } catch { /* not a readable PDF */ }
+      }
+      return info;
+    }
+    case "open_external":
+      try { await invoke("open_external", { path: relative(ctx, params.path) }); } catch (e) {
+        const m = String(e);
+        return fail(m.startsWith("NOT_OPENABLE") ? "NOT_OPENABLE" : "APP_ERROR", m.replace(/^NOT_OPENABLE: /, ""));
+      }
+      return { opened: true };
+    case "execute_latex_command": {
+      const id = String(params.command ?? "");
+      if (!COMMAND_IDS.includes(id)) fail("INVALID_ARGUMENT", "Unknown command.");
+      const path = ctx.current() ?? fail("NO_FILE", "No file is open.");
+      if (!/\.tex$/i.test(path)) fail("NOT_TEXT", "Formatting commands work in .tex files.");
+      const text = ctx.editorText();
+      if ((await sha(text)) !== params.expected_sha256) fail("CONTENT_CONFLICT", "The file changed since it was read. Read it again.");
+      const from = Number(params.start_utf16), to = from + Number(params.length_utf16);
+      if (!(from >= 0 && to >= from && to <= text.length)) fail("INVALID_RANGE", "The selection is outside the text.");
+      ctx.runCommand(id, from, to);
+      return { path, command: id, sha256: await sha(ctx.editorText()), selection: ctx.selection() };
     }
     case "reveal_file":
       await call("reveal", { path: relative(ctx, params.path) });
