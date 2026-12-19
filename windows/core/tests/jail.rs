@@ -1,0 +1,105 @@
+//! The Windows build sandbox (an AppContainer), tested with plain Windows programs: what a jailed
+//! program may read, write and reach, compared with the same program outside the jail.
+#![cfg(windows)]
+
+use bivio_core::procctl::{self, Jail, Spec};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+struct Run {
+    ok: bool,
+    output: String,
+}
+
+fn run(program: &Path, args: &[&str], cwd: &Path, jail: Option<&Jail>, log: &Path) -> Run {
+    let file = File::create(log).unwrap();
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let env = procctl::clean_environment(&[]);
+    let mut child = procctl::spawn(&Spec { program, args: &args, cwd, env: &env, log: &file, jail, cpu_seconds: 60, memory_bytes: 1 << 30 }).expect("spawn");
+    let ok = child.wait().unwrap();
+    drop(file);
+    Run { ok, output: fs::read_to_string(log).unwrap_or_default() }
+}
+
+fn system32(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join(name)
+}
+
+#[test]
+fn a_jailed_program_reads_and_writes_only_what_it_was_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    let inside = tmp.path().join("project");
+    let out = tmp.path().join("output");
+    let outside = tmp.path().join("outside");
+    for d in [&inside, &out, &outside] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(inside.join("ok.txt"), "WBINSIDE").unwrap();
+    fs::write(outside.join("secret.txt"), "WBSECRET").unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log.txt");
+    let cmd = system32("cmd.exe");
+    let jail = Jail {
+        name: format!("Bivio.Test.{}", std::process::id()),
+        readable: vec![inside.clone()],
+        writable: vec![out.clone()],
+        executables: vec![],
+        network: false,
+    };
+    let secret = outside.join("secret.txt").to_string_lossy().into_owned();
+
+    // Outside the jail, the same program reads the secret: the test means something.
+    let free = run(&cmd, &["/d", "/c", "type", &secret], &inside, None, &log);
+    assert!(free.ok && free.output.contains("WBSECRET"), "unjailed: {}", free.output);
+
+    let r = run(&cmd, &["/d", "/c", "type", &secret], &inside, Some(&jail), &log);
+    assert!(!r.output.contains("WBSECRET"), "the jail read a file outside its folders: {}", r.output);
+    assert!(!r.ok, "reading outside should fail: {}", r.output);
+
+    let r = run(&cmd, &["/d", "/c", "type", &inside.join("ok.txt").to_string_lossy()], &inside, Some(&jail), &log);
+    assert!(r.ok && r.output.contains("WBINSIDE"), "the jail couldn't read its project: {}", r.output);
+
+    let stolen = outside.join("written.txt");
+    let r = run(&cmd, &["/d", "/c", &format!("echo x> \"{}\"", stolen.display())], &inside, Some(&jail), &log);
+    assert!(!stolen.exists(), "the jail wrote outside its output folder: {}", r.output);
+
+    let made = out.join("made.txt");
+    let r = run(&cmd, &["/d", "/c", &format!("echo x> \"{}\"", made.display())], &inside, Some(&jail), &log);
+    assert!(made.exists(), "the jail couldn't write its output folder: {}", r.output);
+
+    let r = run(&cmd, &["/d", "/c", &format!("echo x> \"{}\"", inside.join("changed.txt").display())], &inside, Some(&jail), &log);
+    assert!(!inside.join("changed.txt").exists(), "the jail wrote into its read-only project: {}", r.output);
+
+    // The user's home folder is outside too.
+    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+    let probe = home.join(format!("bivio-jail-probe-{}.txt", std::process::id()));
+    fs::write(&probe, "WBHOME").unwrap();
+    let r = run(&cmd, &["/d", "/c", "type", &probe.to_string_lossy()], &inside, Some(&jail), &log);
+    let _ = fs::remove_file(&probe);
+    assert!(!r.output.contains("WBHOME"), "the jail read the home folder: {}", r.output);
+}
+
+#[test]
+fn the_network_is_reachable_only_when_allowed() {
+    let curl = system32("curl.exe");
+    if !curl.exists() {
+        eprintln!("skipping: no curl.exe");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("log.txt");
+    let mut jail = Jail { name: format!("Bivio.TestNet.{}", std::process::id()), readable: vec![tmp.path().to_path_buf()], ..Default::default() };
+    let args = ["-s", "-S", "-o", "NUL", "-m", "20", "https://github.com"];
+    let free = run(&curl, &args, tmp.path(), None, &log);
+    assert!(free.ok, "curl should work outside the jail: {}", free.output);
+    let offline = run(&curl, &args, tmp.path(), Some(&jail), &log);
+    assert!(!offline.ok, "a jail without network reached the network: {}", offline.output);
+    jail.network = true;
+    let online = run(&curl, &args, tmp.path(), Some(&jail), &log);
+    assert!(online.ok, "a jail with network couldn't reach it: {}", online.output);
+}
+
+#[test]
+fn arguments_survive_quoting() {
+    assert_eq!(procctl::command_line(Path::new("C:\\Program Files\\t.exe"), &["a b".into(), "x\"y".into(), "c:\\d\\".into(), "".into()]), "\"C:\\Program Files\\t.exe\" \"a b\" \"x\\\"y\" c:\\d\\ \"\"");
+}

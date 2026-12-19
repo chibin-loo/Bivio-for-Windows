@@ -31,6 +31,13 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: windows/package-lock.json
+      - name: Reuse Tectonic and its package cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            windows/texcache
+            windows/src-tauri/binaries
+          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
       - name: Tectonic and its package cache
         shell: pwsh
         run: ./windows/scripts/prepare-windows.ps1

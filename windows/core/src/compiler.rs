@@ -8,7 +8,6 @@ use crate::reasons::{self, Reason};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -378,22 +377,22 @@ impl Compiler {
                 let _ = fs::remove_dir_all(&temporary);
                 return Ok(BuildResult::finish(false, None, "Compilation cancelled before the compiler started.".into(), start, true, None));
             }
-            let mut cmd = Command::new(&program);
-            cmd.args(&args)
-                .current_dir(main_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(log_file.try_clone()?))
-                .stderr(Stdio::from(log_file.try_clone()?));
-            for (k, v) in &env {
-                cmd.env(k, v);
-            }
-            procctl::prepare(&mut cmd, cpu_limit);
-            let mut child = cmd.spawn()?;
-            let guard = Arc::new(procctl::adopt(&child, cpu_limit, MEMORY_LIMIT)?);
+            let full_env = procctl::clean_environment(&env);
+            let mut child = procctl::spawn(&procctl::Spec {
+                program: &program,
+                args: &args,
+                cwd: main_dir,
+                env: &full_env,
+                log: &log_file,
+                jail: None,
+                cpu_seconds: cpu_limit,
+                memory_bytes: MEMORY_LIMIT,
+            })?;
+            let guard = child.guard.clone();
             *self.cancel.running.lock().unwrap() = Some(guard.clone());
             let status = loop {
-                if let Some(s) = child.try_wait()? {
-                    break Some(s);
+                if let Some(ok) = child.try_wait()? {
+                    break Some(ok);
                 }
                 if start.elapsed() > req.timeout {
                     timed_out = true;
@@ -410,7 +409,7 @@ impl Compiler {
             };
             *self.cancel.running.lock().unwrap() = None;
             drop(guard);
-            status_ok = status.map(|s| s.success()).unwrap_or(false);
+            status_ok = status.unwrap_or(false);
             if !status_ok {
                 break;
             }
