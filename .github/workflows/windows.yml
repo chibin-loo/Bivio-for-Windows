@@ -140,6 +140,14 @@ jobs:
           & "$bin\initexmf.exe" --admin --update-fndb
           & "$bin\pdflatex.exe" --version | Select-Object -First 1
           "BIVIO_TEXLIVE_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # What the app's one-time "Allow" step does, with the administrator rights CI already has:
+      # app containers may read TeX Live and see the names of the folders above it.
+      - name: Let sandboxed builds read TeX Live
+        if: matrix.distribution == 'texlive'
+        shell: pwsh
+        run: |
+          icacls D:\texlive /grant "*S-1-15-2-1:(OI)(CI)(RX)" /T /C /Q | Out-Null
+          icacls D:\ /grant "*S-1-15-2-1:(RX)" | Out-Host
       - name: Core tests with ${{ matrix.distribution }}
         if: matrix.distribution == 'texlive'
         working-directory: windows/core

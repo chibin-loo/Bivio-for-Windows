@@ -403,6 +403,17 @@ impl Compiler {
             extra_readable.push(texlive.root());
             extra_readable.extend(texlive.support_folders());
             extra_writable.push(texmf_var.clone());
+            if texlive.is_miktex() {
+                // MiKTeX writes its per-user settings, data and logs as it runs; in the sandbox
+                // they go to a private folder for the project instead of the user's own.
+                let miktex = self.texlive_data.join(path_key(req.project)).join("miktex");
+                for (var, sub) in [("MIKTEX_USERCONFIG", "config"), ("MIKTEX_USERDATA", "data"), ("MIKTEX_USERINSTALL", "install")] {
+                    let dir = miktex.join(sub);
+                    fs::create_dir_all(&dir)?;
+                    env.push((var.into(), dir.to_string_lossy().into()));
+                }
+                extra_writable.push(miktex);
+            }
             let mut path = vec![texlive.bin.clone()];
             if let Some(p) = std::env::var_os("PATH") {
                 path.extend(std::env::split_paths(&p));
