@@ -50,7 +50,7 @@ jobs:
           $env:BIVIO_TECTONIC = (Resolve-Path ..\src-tauri\binaries\tectonic-x86_64-pc-windows-msvc.exe).Path
           $env:BIVIO_TECTONIC_CACHE = "$env:RUNNER_TEMP\testcache"
           cargo build --example knownfolder
-          cargo test -- --nocapture
+          cargo test --no-fail-fast -- --nocapture
       - name: Install interface packages
         working-directory: windows
         run: npm ci
