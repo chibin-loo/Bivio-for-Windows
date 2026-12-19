@@ -385,7 +385,10 @@ impl Compiler {
 
         let jail = jailed.then(|| procctl::Jail {
             name: format!("Bivio.TeX.{}", path_key(req.project)),
-            readable: vec![mirror.clone()],
+            // Tectonic reads its optional settings (%APPDATA%\TectonicProject\Tectonic) on every
+            // run; it may see that %APPDATA% exists, and read that one folder if there is one.
+            readable: std::iter::once(mirror.clone()).chain(tectonic_config_folder().filter(|p| p.is_dir())).collect(),
+            visible: std::env::var_os("APPDATA").map(PathBuf::from).into_iter().collect(),
             // The cache, as on macOS: Tectonic writes formats and downloaded packages there.
             writable: vec![req.output.to_path_buf(), self.cache.clone()],
             executables: runs.iter().map(|(p, _)| p.clone()).collect(),
@@ -523,6 +526,11 @@ impl BuildFolders {
             }
         }
     }
+}
+
+/// Tectonic's per-user settings folder on Windows.
+fn tectonic_config_folder() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("TectonicProject").join("Tectonic"))
 }
 
 /// Brings `to` up to date with the project at `from`: copies new and changed files (by size and

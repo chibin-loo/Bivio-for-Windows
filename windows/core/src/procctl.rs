@@ -30,6 +30,10 @@ pub struct Jail {
     pub writable: Vec<PathBuf>,
     /// Programs the run may start, as files.
     pub executables: Vec<PathBuf>,
+    /// Folders whose existence the run may see, but not what is in them. Windows' known-folder
+    /// lookup (Tectonic's config folder, through the directories crate) checks that %APPDATA%
+    /// exists and fails in a sandbox that can't.
+    pub visible: Vec<PathBuf>,
     pub network: bool,
 }
 
@@ -269,6 +273,13 @@ mod imp {
     /// Adds an access entry for the container to a file or folder (inherited by everything in a
     /// folder). Nothing else in the access list changes.
     fn grant(path: &Path, sid: PSID, mask: u32) -> io::Result<()> {
+        grant_with(path, sid, mask, path.is_dir())
+    }
+
+    /// Only the folder's own attributes and the right to wait on it; nothing inside it.
+    const SEE_ONLY: u32 = 0x0080 /* FILE_READ_ATTRIBUTES */ | 0x0010_0000 /* SYNCHRONIZE */;
+
+    fn grant_with(path: &Path, sid: PSID, mask: u32, inherit: bool) -> io::Result<()> {
         let p = wide(path);
         unsafe {
             if has_grant(&p, sid, mask) {
@@ -283,7 +294,7 @@ mod imp {
             let entry = EXPLICIT_ACCESS_W {
                 grfAccessPermissions: mask,
                 grfAccessMode: GRANT_ACCESS,
-                grfInheritance: if path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { 0 },
+                grfInheritance: if inherit { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { 0 },
                 Trustee: TRUSTEE_W {
                     pMultipleTrustee: null_mut(),
                     MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -374,6 +385,9 @@ mod imp {
                 }
                 for p in &j.writable {
                     grant(p, c.sid, FILE_ALL_ACCESS)?;
+                }
+                for p in &j.visible {
+                    grant_with(p, c.sid, SEE_ONLY, false)?;
                 }
                 Some(c)
             }

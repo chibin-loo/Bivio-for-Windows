@@ -108,20 +108,30 @@ fn arguments_survive_quoting() {
     assert_eq!(procctl::command_line(Path::new("C:\\Program Files\\t.exe"), &["a b".into(), "x\"y".into(), "c:\\d\\".into(), "".into()]), "\"C:\\Program Files\\t.exe\" \"a b\" \"x\\\"y\" c:\\d\\ \"\"");
 }
 
-/// Diagnostic for Tectonic in the jail: prints what the known-folder lookup returns, in a plain
-/// jail and in one that may also read the user's profile folder.
+/// Tectonic's folder lookup (SHGetKnownFolderPath without KF_FLAG_DONT_VERIFY) fails in a plain
+/// jail; seeing %APPDATA% exists fixes it, and still doesn't let the jail read inside it.
 #[test]
-fn known_folders_inside_the_jail() {
+fn known_folders_work_when_appdata_is_visible() {
     let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/examples/knownfolder.exe");
-    if !exe.exists() {
-        eprintln!("skipping: build the knownfolder example first");
-        return;
-    }
+    assert!(exe.exists(), "build the knownfolder example first (cargo build --example knownfolder)");
+    let appdata = PathBuf::from(std::env::var("APPDATA").unwrap());
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("log.txt");
-    let plain = Jail { name: format!("Bivio.TestKF.{}", std::process::id()), executables: vec![exe.clone()], readable: vec![tmp.path().to_path_buf()], ..Default::default() };
-    for (label, jail) in [("free", None), ("jail", Some(&plain))] {
-        let r = run(&exe, &[], tmp.path(), jail, &log);
-        eprintln!("--- {label} (exit ok: {})\n{}", r.ok, r.output);
-    }
+    let jail = Jail {
+        name: format!("Bivio.TestKF.{}", std::process::id()),
+        executables: vec![exe.clone()],
+        readable: vec![tmp.path().to_path_buf()],
+        visible: vec![appdata.clone()],
+        ..Default::default()
+    };
+    let r = run(&exe, &[], tmp.path(), Some(&jail), &log);
+    assert!(r.output.contains("KNOWNFOLDER RoamingAppData flag=0 hr=0x00000000"), "{}", r.output);
+
+    let probe = appdata.join(format!("bivio-jail-probe-{}.txt", std::process::id()));
+    fs::write(&probe, "WBAPPDATA").unwrap();
+    let r = run(&system32("cmd.exe"), &["/d", "/c", "type", &probe.to_string_lossy()], tmp.path(), Some(&jail), &log);
+    let listing = run(&system32("cmd.exe"), &["/d", "/c", "dir", "/b", &appdata.to_string_lossy()], tmp.path(), Some(&jail), &log);
+    let _ = fs::remove_file(&probe);
+    assert!(!r.output.contains("WBAPPDATA"), "the jail read a file in %APPDATA%: {}", r.output);
+    assert!(!listing.output.contains("bivio-jail-probe"), "the jail listed %APPDATA%: {}", listing.output);
 }
