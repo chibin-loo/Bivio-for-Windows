@@ -117,7 +117,20 @@ assert.ok(packages.packages.some((p) => p.name === 'booktabs'));
 const booktabs = await tool('get_package', { name: 'booktabs' });
 assert.ok(booktabs.imports.includes('\\usepackage{booktabs}') && booktabs.description.length > 0);
 await tool('get_package', { name: 'bivio-nonexistent-package-fixture' }, 'NOT_FOUND');
+const tools = await tool('get_package', { name: 'tools' });
+assert.ok(tools.installed_files.includes('array.sty') && !tools.uninstallable, JSON.stringify(tools.installed_files));
 record('search_packages and get_package');
+
+// A build names what is missing; assistants can't install it, only the user can.
+await tool('create_file', { path: 'needs.tex', text: '\\documentclass{article}\n\\usepackage{fixdif}\n\\usepackage{enumitem}\n\\usepackage{bivionosuchpackage}\n\\begin{document}\nx\n\\end{document}\n' });
+await tool('set_main_document', { path: 'needs.tex' });
+const lacking = await tool('compile');
+assert.equal(lacking.success, false);
+assert.deepEqual(lacking.missing_packages.map((m) => [m.name, m.installable]), [['fixdif', true], ['enumitem', true], ['bivionosuchpackage', false]]);
+await tool('set_main_document', { path: 'report.tex' });
+assert.equal((await tool('compile')).success, true);
+assert.ok(!(await client.listTools()).tools.some((t) => /install/i.test(t.name)), 'no tool may install packages');
+record('compile lists missing packages, and no tool installs them');
 
 const broken = await tool('read_file', { path: 'report.tex' });
 const at = broken.text.indexOf('\\maketitle');

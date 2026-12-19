@@ -12,7 +12,7 @@ import type { SettingsPane } from "./settings";
 export interface AgentProject { root: string; name: string; main: string | null; engine: string; files: { path: string; isDir: boolean }[] }
 export interface AgentBuild {
   success: boolean; cancelled: boolean; summary: string; suggestion: string; seconds: number;
-  issues: { file: string; line: number; message: string; severity: string }[]; log: string; reason: unknown; needsDownload: boolean;
+  issues: { file: string; line: number; message: string; severity: string }[]; log: string; reason: unknown; needsDownload: boolean; missing: { name: string; file: string; installable: boolean }[];
 }
 
 /** What the window gives the assistant tools. */
@@ -132,7 +132,9 @@ function buildResult(b: AgentBuild | null, pdf: string | null) {
   if (!b) return { success: false, summary: "No build yet." };
   return {
     success: b.success, cancelled: b.cancelled, summary: b.summary, suggestion: b.suggestion, reason: b.reason, seconds: b.seconds,
-    issues: b.issues.slice(0, 500), pdf_path: b.success ? pdf : null, missing_packages: b.needsDownload ? ["(the built-in compiler needs files it doesn't have; the user can click Download in the app)"] : [],
+    issues: b.issues.slice(0, 500), pdf_path: b.success ? pdf : null, missing_packages: b.needsDownload
+      ? [{ name: "files the built-in compiler hasn't downloaded yet (the user can click Download in the app)", file: "", installable: true }]
+      : b.missing.map(({ name, file, installable }) => ({ name, file, installable })),
   };
 }
 

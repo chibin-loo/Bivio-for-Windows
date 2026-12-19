@@ -20,6 +20,10 @@ pub struct CatalogPackage {
     pub dep: Vec<String>,
     pub l: Option<String>,
     pub v: Option<String>,
+    /// SHA-512 of its archive in TeX Live (<n>.tar.xz), as TeX Live published it.
+    pub h: Option<String>,
+    /// Size of that archive in bytes.
+    pub z: Option<u64>,
 }
 
 impl CatalogPackage {
@@ -31,6 +35,13 @@ impl CatalogPackage {
     }
     pub fn classes(&self) -> Vec<String> {
         self.stems(".cls")
+    }
+    /// The file a search result stands for ("longtable.sty" for longtable in tools), or the
+    /// package's main one: its own name if it has that, else the first it holds.
+    pub fn main_file(&self, matched: Option<&str>) -> Option<String> {
+        let has = |f: &String| self.f.contains(f);
+        let name = matched.unwrap_or(&self.n);
+        [format!("{name}.sty"), format!("{name}.cls")].into_iter().find(has).or_else(|| self.f.iter().find(|f| f.ends_with(".sty")).or(self.f.first()).cloned())
     }
     pub fn visible_topics(&self) -> Vec<String> {
         self.t.iter().filter(|t| !t.starts_with("tagged-pdf")).cloned().collect()

@@ -267,11 +267,14 @@ pub struct BuildRequest<'a> {
     pub previous: Option<&'a Path>,
 }
 
+#[derive(Clone)]
 pub struct Compiler {
     /// The bundled Tectonic, when there is one.
     pub tectonic: Option<PathBuf>,
     /// Tectonic's package cache (TECTONIC_CACHE_DIR).
     pub cache: PathBuf,
+    /// Packages installed from CTAN, which the built-in compiler and TeX Live both search.
+    pub package_folder: Option<PathBuf>,
     pub texlive: Option<TexLive>,
     /// Where TeX Live builds keep their writable cache, one folder per project, instead of
     /// TeX Live's own per-user folders.
@@ -313,6 +316,7 @@ impl Compiler {
     /// each of them on folders that all projects share. Before any build starts.
     pub fn forget_old_sandboxes(&self) {
         let mut shared: Vec<PathBuf> = vec![self.cache.clone()];
+        shared.extend(self.package_folder.clone());
         shared.extend(self.tectonic.clone());
         shared.extend(std::env::var_os("APPDATA").map(PathBuf::from));
         shared.extend(tectonic_config_folder());
@@ -333,6 +337,13 @@ impl Compiler {
     /// True when the built-in compiler's cache holds nothing yet, so a build can't work offline.
     pub fn cache_is_empty(&self) -> bool {
         fs::read_dir(&self.cache).map(|mut d| d.next().is_none()).unwrap_or(true)
+    }
+
+    /// The package folder, when it holds any packages.
+    fn installed_packages(&self) -> Option<PathBuf> {
+        let folder = self.package_folder.clone()?;
+        let any = fs::read_dir(&folder).ok()?.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.'));
+        any.then_some(folder)
     }
 
     pub fn build(&self, req: &BuildRequest) -> BuildResult {
@@ -358,6 +369,8 @@ impl Compiler {
         }
         // What the sandbox may read and write besides the project copy and the output folder.
         let mut extra_readable: Vec<PathBuf> = Vec::new();
+        let packages = self.installed_packages();
+        extra_readable.extend(packages.clone());
         let mut extra_writable: Vec<PathBuf> = Vec::new();
         let mut shared_writable: Vec<PathBuf> = Vec::new();
         // Without latexmk the engine runs again while LaTeX asks for it (up to three runs).
@@ -397,15 +410,15 @@ impl Compiler {
             };
             fs::create_dir_all(&self.cache)?;
             let mut args: Vec<String> = vec!["--synctex".into(), "--keep-logs".into(), "--keep-intermediates".into(), "--outdir".into(), out_s.clone()];
-            let mut search: Vec<String> = Vec::new();
+            let mut search: Vec<String> = packages.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             if let Some(prev) = req.previous {
                 let aux = prev.join(format!("{stem}.aux"));
                 if prev != req.output && aux.is_file() {
                     search.push(prev.to_string_lossy().into());
                 }
             }
-            // --untrusted turns off shell escape and extra search folders; a previous build's
-            // folder needs a search folder, so it is left out then. Shell escape stays off either
+            // --untrusted turns off shell escape and extra search folders; the package folder and a
+            // previous build's folder need search folders, so it is left out then. Shell escape stays off either
             // way: it is only on when asked for with -Z shell-escape.
             if search.is_empty() {
                 args.insert(0, "--untrusted".into());
@@ -437,6 +450,23 @@ impl Compiler {
             fs::create_dir_all(&texmf_var)?;
             env.push(("TEXMFVAR".into(), texmf_var.to_string_lossy().into()));
             env.push(("TEXMFCACHE".into(), texmf_var.to_string_lossy().into()));
+            if !texlive.is_miktex() {
+                // Packages installed through Bivio come after TeX Live's own folders (which the
+                // empty entry stands for), so TeX Live's copies win: the package folder, then the
+                // bundle's files. MiKTeX installs its own packages and is left alone.
+                let mut folders: Vec<PathBuf> = packages.iter().cloned().collect();
+                let bundle = crate::installer::bundle_folders(&self.cache);
+                extra_readable.extend(bundle.iter().cloned());
+                folders.extend(bundle);
+                if !folders.is_empty() {
+                    let separator = if cfg!(windows) { ";" } else { ":" };
+                    let listed: Vec<String> = folders.iter().map(|f| f.to_string_lossy().replace('\\', "/")).collect();
+                    env.push(("TEXINPUTS".into(), format!(".{separator}{separator}{}", listed.join(separator))));
+                }
+                if let Some(p) = &packages {
+                    env.push(("OSFONTDIR".into(), p.to_string_lossy().replace('\\', "/")));
+                }
+            }
             extra_readable.push(texlive.root());
             extra_readable.extend(texlive.support_folders());
             extra_writable.push(texmf_var.clone());
@@ -491,7 +521,8 @@ impl Compiler {
             visible: std::env::var_os("APPDATA").map(PathBuf::from).into_iter().collect(),
             writable: std::iter::once(req.output.to_path_buf()).chain(extra_writable.iter().cloned()).collect(),
             executables: runs.iter().map(|(p, _)| p.clone()).collect(),
-            network: req.allow_downloads,
+            // Only Tectonic downloads; the other engines never need the network.
+            network: req.allow_downloads && req.engine == Engine::Builtin,
         });
         let cpu_limit = req.timeout.as_secs() + PROCESSOR_TIME_MARGIN;
         let mut status_ok = false;

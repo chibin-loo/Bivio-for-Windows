@@ -10,6 +10,7 @@ fn compiler(dir: &std::path::Path) -> Compiler {
     Compiler {
         tectonic: std::env::var_os("BIVIO_TECTONIC").map(PathBuf::from),
         cache: std::env::var_os("BIVIO_TECTONIC_CACHE").map(PathBuf::from).unwrap_or_else(|| dir.join("cache")),
+        package_folder: None,
         texlive: TexLive::find(),
         texlive_data: dir.join("texlive-data"),
         cancel: CancelHandle::default(),
@@ -104,6 +105,26 @@ fn project_paths_stay_inside() {
     {
         std::os::unix::fs::symlink("/etc", root.join("escape")).unwrap();
         assert!(p.resolve("escape/passwd").is_err());
+    }
+}
+
+/// Packages installed through Bivio are found by the built-in compiler and by TeX Live, offline.
+#[test]
+fn installed_packages_are_found_by_every_engine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("My Packages");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("wbinstalled.sty"), "\\ProvidesPackage{wbinstalled}\n\\newcommand\\wbinstalled{Found}\n").unwrap();
+    let c = Compiler { package_folder: Some(folder), ..compiler(tmp.path()) };
+    if c.texlive.as_ref().map(|t| t.is_miktex()).unwrap_or(false) {
+        return;
+    }
+    for engine in engines(&c) {
+        let root = tmp.path().join(format!("uses-{}", engine.id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("main.tex"), "\\documentclass{article}\n\\usepackage{wbinstalled}\n\\begin{document}\n\\wbinstalled\n\\end{document}\n").unwrap();
+        let r = build(&c, &root, engine, false);
+        assert!(r.success, "{engine:?}: {}\n{}", r.summary, r.log);
     }
 }
 

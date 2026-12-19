@@ -29,15 +29,14 @@ anyway**. It installs for the current user only, with no administrator rights.
 - **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
 - **Files:** a sidebar with the main-document star; New File and New Folder; Rename, Duplicate, Delete (to the Recycle Bin); drag to move. Projects keep `.bivio/project.json`, so a project opens the same on both systems.
 - **Symbols:** search the catalog or draw a symbol. Detexify's recognizer, ported from `SymbolLibrary.swift`, runs on the same catalog and handwriting data. Insert it, and add its package to the preamble.
-- **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), read what a package does, and add it to the preamble or open its CTAN page.
+- **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), filter by what is installed, read what a package does, install or uninstall it, and add it to the preamble. When a document needs packages or fonts that aren't installed, the bar above the PDF lists them all, with one **Install** button; see below.
 - **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview; keyboard shortcuts for compiling and the formatting commands, with the macOS app's checks for keys already in use.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
 - **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, a sample report, and one running copy: opening a `.tex` file while Bivio runs opens it in the open window.
 
 ### Not ported yet
 
-- Installing and uninstalling packages from the Packages panel (`PackageInstaller.swift`). With the built-in compiler, a document that needs a package the cache lacks shows **Download and recompile**; TeX Live and MiKTeX have their own package managers.
-- The package reading size (stored for assistants, but nothing uses it yet).
+- Typeset previews of the maths in package descriptions (`PackageDescription.swift`).
 - Code signing and auto-update.
 
 ## The build sandbox on Windows
@@ -50,8 +49,9 @@ real on Windows too: without a sandbox, Tectonic reads a secret file through `^^
 On Windows every build runs in an **AppContainer**, Windows' own app sandbox (`core/src/procctl.rs`):
 
 - It reads a copy of the project that Bivio keeps in its own folder and syncs before each build. The user's own files never get new permissions.
+- It reads the packages installed from CTAN, but can't change them.
 - It writes only that build's output folder, the package cache (built-in compiler) and a private TeX cache for the project (TeX Live, MiKTeX).
-- It reaches the network only for a build after a click on **Download**.
+- It reaches the network only for a build with the built-in compiler after a click on **Install** or **Download**.
 - Each project has its own container, so one project's build can't read another's. What every project needs (Tectonic, the package cache, the TeX installation) is granted once, to a capability all of Bivio's builds carry, so permissions don't pile up with each project; containers left by earlier runs are removed when Bivio starts.
 - The build runs in a Job Object: Stop, the time limit and quitting end everything it started. It also has processor and memory limits, and no clipboard or window access.
 
@@ -60,6 +60,13 @@ The tests in `core/tests/jail.rs` check this with plain Windows programs (`cmd`,
 **TeX Live in the sandbox.** TeX Live's path library has to list the folders above its installation, starting at the drive root, and Windows doesn't let app containers do that by default. The first TeX Live build says so and offers **Allow**. Allow lets app containers read TeX Live and see the names of the folders above it, as Windows already allows for Program Files. It needs administrator approval once (`procctl::allow_app_containers_to_read`). CI checks that TeX Live builds, and the attack test, pass after it.
 
 **MiKTeX** can't run in an app container yet: it finds no usable temporary folder and can't write its registry settings there. Its log, which a failed build now shows in Details, says so. So Bivio doesn't run MiKTeX unsandboxed unless the user chooses to. The strip offers the built-in compiler, TeX Live, or **Run without sandbox…**, which explains the risk and asks first; the choice is kept in `settings.json`. MiKTeX also refuses to run with administrator rights at all, so don't start Bivio as administrator.
+
+## Installing packages
+
+`core/src/installer.rs` ports `PackageInstaller.swift`, with the same safeguards (`SECURITY.md`). Only a click on Install gets there; assistants see what is missing but have no tool to install it. A package in the built-in compiler's bundle is downloaded by Tectonic into its cache. The others, about a thousand, come from CTAN's TeX Live archive into `%LOCALAPPDATA%\<app>\Packages`, which the built-in compiler and TeX Live both search. MiKTeX installs packages itself and is left alone. The package is then loaded in a test document in the sandbox; if it can't load, everything the install brought is taken out again and the message says why.
+
+- Every archive must match the SHA-512 checksum and size TeX Live published, which the bundled catalog carries. It is read in memory and never unpacked as it is: only plain TeX files are written, never over an existing file, and an archive with a path that leads outside, or a program among its TeX files, is refused.
+- The catalog is of one day (`Vendor/TeXCatalog/SOURCE.json`), and packages are updated daily. When CTAN's current copy no longer matches, or no mirror answers, Bivio gets that day's copy from the dated TeX Live archive at texlive.info, checked the same way. (The macOS app refuses such a package until its catalog is updated.)
 
 ## SyncTeX
 

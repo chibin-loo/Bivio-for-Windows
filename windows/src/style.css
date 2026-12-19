@@ -114,6 +114,7 @@ input.new-entry { width: 100%; font: inherit; color: inherit; background: var(--
 #strip .strip-title { font-weight: 600; }
 #strip .strip-hint { opacity: 0.85; margin-top: 2px; }
 #strip .strip-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+#strip button:disabled { opacity: 0.5; }
 #strip button:not(.link) { background: #fff; color: #111; border: none; }
 #conflict { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: var(--strip); color: #fff; flex-shrink: 0; }
 #conflict .conflict-text { flex: 1; min-width: 0; }
@@ -171,13 +172,18 @@ input.new-entry { width: 100%; font: inherit; color: inherit; background: var(--
 #packages { width: 380px; }
 .pkg-query { display: flex; gap: 6px; }
 .pkg-query .pkg-search { flex: 1; min-width: 0; }
-.pkg-topic { max-width: 130px; }
+.pkg-query select { flex: 1; min-width: 0; }
+.pkg-check { color: var(--accent); margin-left: 6px; }
+.pkg-file { max-width: 100%; }
+.pkg-use { margin: 6px 0; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; user-select: text; }
+.pkg-message { font-size: 12px; max-height: 90px; overflow: auto; user-select: text; }
+.pkg-message:empty { display: none; }
 .pkg-results { list-style: none; margin: 0; padding: 0; overflow: auto; max-height: 260px; border: 1px solid var(--line); border-radius: 6px; }
 .pkg-results li { display: flex; flex-direction: column; padding: 5px 8px; cursor: pointer; border-bottom: 1px solid var(--line); }
-.pkg-results li span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pkg-results li > span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pkg-results li:hover, .pkg-results li.selected { background: var(--accent-soft); }
 .pkg-title { font-weight: 600; }
-.pkg-desc { margin: 4px 0; max-height: 140px; overflow: auto; line-height: 1.4; }
+.pkg-desc { margin: 4px 0; font-size: var(--pkg-size, 14px); max-height: 140px; overflow: auto; line-height: 1.4; }
 
 /* Color schemes (Settings). "System" follows Windows' light or dark mode. */
 :root[data-scheme="dark"] {

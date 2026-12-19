@@ -10,7 +10,7 @@ import { PdfView } from "./pdf";
 import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
 import { startAgent } from "./agent";
-import { PackagePanel } from "./packages";
+import { type CatalogEntry, type InstallResult, type MissingPackage, PackagePanel } from "./packages";
 import { binding, commandFor, display, onShortcutsChanged, resetShortcuts, setShortcut, SHORTCUTS, type Binding } from "./shortcuts";
 import { applyAppearance, loadAppearance, openSettings, saveAppearance, normalize, availableFonts, SCHEMES, LINE_SPACINGS, FONT_SIZES, DEFAULTS, type Appearance, type SettingsPane } from "./settings";
 
@@ -22,7 +22,7 @@ interface Issue { file: string; line: number; message: string; severity: "error"
 interface Reason { title: string; hint: string; file: string; line: number; moreErrors: number }
 interface Build {
   success: boolean; log: string; seconds: number; issues: Issue[]; cancelled: boolean;
-  reason: Reason | null; summary: string; suggestion: string; generation: number; superseded: boolean; needsDownload: boolean; needsSandboxAccess: boolean; needsMiktexChoice: boolean;
+  reason: Reason | null; summary: string; suggestion: string; generation: number; superseded: boolean; missing: MissingPackage[]; needsDownload: boolean; needsSandboxAccess: boolean; needsMiktexChoice: boolean;
 }
 
 const SAVE_DELAY = 400; // Sources/Tuning.swift: Editing.autosaveDelay
@@ -50,6 +50,8 @@ let saving: Promise<boolean> | null = null;
 /** Why the last save didn't happen; the edits stay in the editor and are tried again. */
 let saveProblem: "conflict" | "failed" | null = null;
 let building = false;
+/** Packages are installing: builds wait until that's done. */
+let installing = false;
 let buildAgain = false;
 let lastBuild: Build | null = null;
 /** Edits since the last successful build: the PDF doesn't show them yet. */
@@ -79,7 +81,22 @@ async function setAppearance(a: Appearance) {
   await saveAppearance(a);
 }
 const symbolPanel = new SymbolPanel($("symbols"), { insert: (text) => editor.insert(text), addImports: (lines) => addToPreamble(lines) });
-const packagePanel = new PackagePanel($("packages"), { addImports: (lines) => addToPreamble(lines), onOpen: () => symbolPanel.toggle(false) });
+const packagePanel = new PackagePanel($("packages"), {
+  addImports: (lines) => addToPreamble(lines),
+  onOpen: () => symbolPanel.toggle(false),
+  install: async (file) => {
+    const result = await installPackages([file]);
+    // A document waiting on this package, or edits made meanwhile, compile now.
+    if (buildAgain || (result.ok && lastBuild?.missing.some((m) => m.file === file))) compile();
+    return result;
+  },
+  uninstall: async (name) => {
+    const result = await whileNotBuilding(() => invoke<InstallResult>("uninstall_package", { name }));
+    status(result.message, result.ok ? "ok" : "bad");
+    if (buildAgain) compile();
+    return result;
+  },
+});
 
 /** Adds package lines before \begin{document} of the main document, skipping ones already there. */
 async function addToPreamble(lines: string[]) {
@@ -573,6 +590,10 @@ async function compile(allowDownloads = false): Promise<Build | null> {
     status("Not compiled: your latest edits aren't saved", "bad");
     return null;
   }
+  if (installing) {
+    buildAgain = true;
+    return null;
+  }
   if (building) {
     // A newer build supersedes the running one.
     buildAgain = true;
@@ -610,6 +631,7 @@ async function compile(allowDownloads = false): Promise<Build | null> {
       showStrip(result);
     }
     if (!$("log-drawer").classList.contains("hidden")) renderLog();
+    if (allowDownloads) packagePanel.refresh();
     if (allowDownloads && result.success) refreshFiles();
     return result;
   } catch (e) {
@@ -624,12 +646,82 @@ async function compile(allowDownloads = false): Promise<Build | null> {
   }
 }
 
+/** Holds back new builds, waits for a running one to finish, then does something to the packages. */
+async function whileNotBuilding(act: () => Promise<InstallResult>): Promise<InstallResult> {
+  if (installing) return { ok: false, message: "Another package is installing. Try again in a moment." };
+  installing = true;
+  packagePanel.setWorking(true);
+  $<HTMLButtonElement>("strip-install").disabled = true;
+  try {
+    while (building) await new Promise((r) => setTimeout(r, 50));
+    return await act();
+  } catch (e) {
+    return { ok: false, message: String(e) };
+  } finally {
+    installing = false;
+    packagePanel.setWorking(false);
+    $<HTMLButtonElement>("strip-install").disabled = false;
+  }
+}
+
+/** Installs packages one after another. Only a click on an Install button gets here. */
+async function installPackages(files: string[]): Promise<InstallResult> {
+  const result = await whileNotBuilding(async () => {
+    const results: InstallResult[] = [];
+    for (const file of files) {
+      status(`Installing ${file.replace(/\.[^.]*$/, "")}…`, "busy");
+      results.push(await invoke<InstallResult>("install_package", { file }));
+    }
+    const failed = results.filter((r) => !r.ok);
+    return { ok: !failed.length, message: (failed.length ? failed : results.slice(-1)).map((r) => r.message).join(" ") };
+  });
+  status(result.message, result.ok ? "ok" : "bad");
+  return result;
+}
+
+/** The Install button above the PDF: gets everything the document needs, then compiles it.
+ *  Packages and fonts in the built-in compiler's bundle come with a build that may download;
+ *  the others are installed from CTAN first. */
+async function installMissing() {
+  const b = lastBuild, session = sessionId, builtin = project?.engine === "builtin";
+  if (!b) return;
+  const files = b.missing.filter((m) => m.installable && !(m.bundled && builtin)).map((m) => m.file);
+  const result = files.length ? await installPackages(files) : null;
+  if (session !== sessionId) return;
+  packagePanel.refresh();
+  if (result && !result.ok) {
+    // The bar stays, with its Install button to try again, and says what went wrong.
+    if (lastBuild?.missing.length) $("strip").querySelector(".strip-hint")!.textContent = result.message;
+    if (buildAgain) compile();
+    return;
+  }
+  await compile(builtin);
+}
+
+/** The bar's words for what a document is missing (AppPackages.swift, updateInstallBar). */
+function missingText(b: Build): { title: string; hint: string; button: string } | null {
+  if (!b.missing.length) return null;
+  const listed = (names: string[]) => (names.length > 6 ? `${names.slice(0, 6).join(", ")} and ${names.length - 6} more` : names.join(", "));
+  const available = b.missing.filter((m) => m.installable), unknown = b.missing.filter((m) => !m.installable).map((m) => m.name);
+  const spelling = unknown.length ? `No package called ${listed(unknown)} exists. Check the spelling.` : "";
+  if (!available.length) return { title: b.summary, hint: spelling, button: "" };
+  const kinds = (["package", "font", "file"] as const).filter((k) => available.some((m) => m.kind === k));
+  const what = available.length === 1 ? `a ${kinds[0]} that isn't` : `${kinds.map((k) => `${k}s`).join(" and ")} that aren't`;
+  const noun = kinds.length === 1 ? { package: "Packages", font: "Fonts", file: "Files" }[kinds[0]] : "Files";
+  return {
+    title: `This document needs ${what} installed: ${listed(available.map((m) => m.name))}`,
+    hint: `${spelling ? `${spelling} ` : ""}Nothing is downloaded until you click Install.`,
+    button: available.length > 1 ? `Install ${available.length} ${noun}` : "Install",
+  };
+}
+
 function showStrip(b: Build) {
   const strip = $("strip");
-  strip.querySelector(".strip-title")!.textContent = b.needsDownload && !b.reason?.title.includes("isn't installed")
+  const missing = missingText(b);
+  strip.querySelector(".strip-title")!.textContent = missing ? missing.title : b.needsDownload && !b.reason?.title.includes("isn't installed")
     ? "The built-in compiler needs LaTeX files it doesn't have yet"
     : b.summary;
-  strip.querySelector(".strip-hint")!.textContent = b.needsDownload
+  strip.querySelector(".strip-hint")!.textContent = missing ? missing.hint : b.needsDownload
     ? "Click Download to fetch the files this document needs, then it compiles. Nothing is downloaded without your click."
     : b.suggestion;
   const line = $("strip-line");
@@ -642,6 +734,8 @@ function showStrip(b: Build) {
     line.classList.add("hidden");
   }
   $("strip-download").classList.toggle("hidden", !b.needsDownload);
+  $("strip-install").textContent = missing?.button ?? "";
+  $("strip-install").classList.toggle("hidden", !missing?.button);
   $("strip-allow").classList.toggle("hidden", !b.needsSandboxAccess);
   $("strip-miktex").classList.toggle("hidden", !b.needsMiktexChoice);
   strip.classList.remove("hidden");
@@ -770,6 +864,7 @@ function wire() {
   $("btn-log-close").onclick = () => toggleLog(false);
   $("strip-details").onclick = () => toggleLog(true);
   $("strip-download").onclick = () => compile(true);
+  $("strip-install").onclick = () => installMissing();
   $("strip-miktex").onclick = async () => {
     const yes = await ask(
       "Bivio normally compiles in a sandbox, so a document or package can't read your other files or change them. " +
@@ -949,6 +1044,23 @@ async function selfTest(out: string) {
     report.filesOk = false;
     report.filesError = String(e);
   }
+  // A package from CTAN: the bar offers it, Install gets it and compiles, Uninstall removes it.
+  const shown = () => !$("strip").classList.contains("hidden");
+  const need = "\\usepackage{fixdif}\n";
+  const begin = editor.text.indexOf("\\begin{document}");
+  editor.view.dispatch({ changes: { from: begin, insert: need } });
+  report.installOffered = await until(() => shown() && !$("strip-install").classList.contains("hidden"), 60000);
+  report.installTitle = $("strip").querySelector(".strip-title")?.textContent;
+  $("strip-install").click();
+  report.installBuilt = await until(() => !shown() && !building && !installing && Boolean(lastBuild?.success), 90000);
+  report.installStatus = $("status").textContent;
+  if (!report.installBuilt) report.installHint = $("strip").querySelector(".strip-hint")?.textContent;
+  editor.view.dispatch({ changes: { from: begin, to: begin + need.length } });
+  await until(() => !building && !pdfStale, 60000);
+  const gone = await invoke<InstallResult>("uninstall_package", { name: "fixdif" });
+  report.uninstall = gone.message;
+  const again = await invoke<CatalogEntry>("get_package", { name: "fixdif" });
+  report.installOk = Boolean(report.installOffered && report.installBuilt && gone.ok && !again.installed_files.length && !again.uninstallable);
   // A mistake after \begin{document}: the strip must explain it and keep the last good PDF.
   const at = editor.text.indexOf("\\begin{document}");
   editor.view.dispatch({ changes: { from: at + "\\begin{document}".length, insert: "\n$\\mathbbx{R}$\n" } });
@@ -956,7 +1068,7 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.syncOk && report.ctrlEnterOk && report.symbolsOk && report.packagesOk && report.settingsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.syncOk && report.ctrlEnterOk && report.symbolsOk && report.packagesOk && report.installOk && report.settingsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 
@@ -1022,7 +1134,7 @@ function wireAgent() {
     current: () => current,
     dirty: () => dirty,
     pdfStale: () => pdfStale,
-    building: () => building,
+    building: () => building || installing,
     lastBuild: () => lastBuild,
     auto: () => prefs.auto,
     setAuto: (on) => { prefs.auto = on; $<HTMLInputElement>("chk-auto").checked = on; },
@@ -1068,6 +1180,7 @@ function wireAgent() {
 async function start() {
   // A .tex file opened while Bivio runs (double-click, Open with) comes here.
   listen<string>("open-path", (e) => openPath(e.payload));
+  listen<string>("install-progress", (e) => { if (!installing) return; status(e.payload, "busy"); packagePanel.say(e.payload); });
   appearance = await loadAppearance();
   applyAppearance(appearance);
   wire();

@@ -3,9 +3,11 @@
 
 mod bridge;
 
+use bivio_core::installer::{self, Inventory, Ledger, MissingPackage};
 use bivio_core::synctex::{Hit, ProjectSync, SyncTex};
 use bivio_core::{compiler, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,10 +17,13 @@ use tauri::{Emitter, Manager, State};
 struct AppState {
     project: Mutex<Option<Project>>,
     compiler: Arc<Compiler>,
+    /// Which packages are installed, and which of them came with a click on Install.
+    inventory: Inventory,
+    ledger: Mutex<Ledger>,
     builds_root: PathBuf,
     /// The current project's last successful build. Locked after `project` when both are held.
     last_good: Mutex<Option<GoodBuild>>,
-    /// One build at a time.
+    /// One build, install or uninstall at a time.
     building: Mutex<()>,
     /// SyncTeX for the last good build, read on first use: (build folder, parsed).
     sync: Mutex<Option<(PathBuf, Arc<ProjectSync>)>>,
@@ -87,7 +92,9 @@ struct BuildOutcome {
     #[serde(flatten)]
     result: compiler::BuildResult,
     generation: u64,
-    /// The built-in compiler needs files it doesn't have: offer Download.
+    /// Packages and fonts the document needs that aren't installed: offer Install.
+    missing: Vec<MissingPackage>,
+    /// The built-in compiler needs other files it doesn't have: offer Download.
     needs_download: bool,
     /// TeX Live can't start in the sandbox until app containers may read it: offer Allow.
     needs_sandbox_access: bool,
@@ -294,37 +301,41 @@ async fn compile(app: tauri::AppHandle, allow_downloads: bool) -> Res<BuildOutco
     .map_err(e)?
 }
 
+/// Waits for the startup work: clearing old sandboxes, the first launch's copy of the cache.
+fn wait_until_ready(state: &AppState) {
+    let (lock, cv) = &*state.cache_ready;
+    let mut ready = lock.lock().unwrap();
+    while !*ready {
+        ready = cv.wait(ready).unwrap();
+    }
+}
+
+/// The compiler with the current TeX Live installation, found again in case it changed.
+fn current_compiler(state: &AppState) -> Compiler {
+    Compiler {
+        texlive: TexLive::find(),
+        miktex_unsandboxed: settings_value(&state.settings_path, "miktexWithoutSandbox").and_then(|v| v.as_bool()).unwrap_or(false),
+        ..(*state.compiler).clone()
+    }
+}
+
 fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
     let _one_at_a_time = state.building.lock().unwrap();
     // Before anything that waits, so a Stop from here on counts.
     state.compiler.cancel.reset();
-    let (root, main, main_dir, engine, session) = {
+    let (root, main, main_dir, engine, files, session) = {
         let guard = state.project.lock().unwrap();
         let p = guard.as_ref().ok_or("No project is open.")?;
         let main = p.main.clone().ok_or("Choose a main document first: right-click a .tex file and choose Set as Main Document.")?;
         let main_dir = p.relative(main.parent().unwrap_or(&p.root));
-        (p.root.clone(), main, main_dir, p.engine, state.session.load(Ordering::SeqCst))
+        let files: Vec<String> = p.list().into_iter().filter(|f| !f.is_dir).map(|f| f.path).collect();
+        (p.root.clone(), main, main_dir, p.engine, files, state.session.load(Ordering::SeqCst))
     };
-    // Wait for the startup work: clearing old sandboxes, the first launch's copy of the cache.
-    {
-        let (lock, cv) = &*state.cache_ready;
-        let mut ready = lock.lock().unwrap();
-        while !*ready {
-            ready = cv.wait(ready).unwrap();
-        }
-    }
+    wait_until_ready(state);
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
 
-    // The current TeX Live installation, found again in case it changed.
-    let compiler = Compiler {
-        tectonic: state.compiler.tectonic.clone(),
-        cache: state.compiler.cache.clone(),
-        texlive: TexLive::find(),
-        texlive_data: state.compiler.texlive_data.clone(),
-        cancel: state.compiler.cancel.clone(),
-        sandbox: state.compiler.sandbox,
-        miktex_unsandboxed: settings_value(&state.settings_path, "miktexWithoutSandbox").and_then(|v| v.as_bool()).unwrap_or(false),
-    };
+    let compiler = current_compiler(state);
+    let before = allow_downloads.then(|| state.inventory.installed());
     let folders = BuildFolders::new(&state.builds_root, &root);
     let previous = state.last_good.lock().unwrap().as_ref().map(|g| g.dir.clone());
     let output = folders.fresh().map_err(e)?;
@@ -337,6 +348,11 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
         timeout: compiler::TIMEOUT,
         previous: previous.as_deref(),
     });
+    if let Some(before) = before {
+        // Packages this build fetched can be uninstalled, like any other installed with a click.
+        let added = state.inventory.installed();
+        let _ = state.ledger.lock().unwrap().record_new(added.difference(&before), package_catalog()?);
+    }
     // Opening another project, or choosing another main document, while this ran: its PDF must not
     // become theirs. Checked and recorded under the project's lock, so neither can change between.
     let superseded = {
@@ -359,10 +375,17 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
     } else {
         folders.keep_only(previous.as_deref());
     }
-    let needs_download = engine == Engine::Builtin && !allow_downloads && !result.success && !result.cancelled && missing_files(&result, &compiler);
+    // MiKTeX gets packages with its own installer, and an empty cache has no list to check.
+    let miktex = engine != Engine::Builtin && compiler.texlive.as_ref().map(|t| t.is_miktex()).unwrap_or(false);
+    let missing = if result.success || result.cancelled || miktex || compiler.cache_is_empty() {
+        vec![]
+    } else {
+        state.inventory.missing(&root, &files, &result.log, engine != Engine::Builtin, package_catalog()?)
+    };
+    let needs_download = engine == Engine::Builtin && !allow_downloads && !result.success && !result.cancelled && missing.is_empty() && missing_files(&result, &compiler);
     let needs_sandbox_access = cfg!(windows) && engine != Engine::Builtin && result.log.contains("Can't get long name for");
     let needs_miktex_choice = result.log.contains("MiKTeX can't run inside Bivio's build sandbox");
-    Ok(BuildOutcome { result, generation, needs_download, needs_sandbox_access, needs_miktex_choice, superseded })
+    Ok(BuildOutcome { result, generation, missing, needs_download, needs_sandbox_access, needs_miktex_choice, superseded })
 }
 
 /// Did the built-in compiler stop because a file isn't in its cache?
@@ -445,23 +468,31 @@ fn package_catalog() -> Res<&'static bivio_core::packages::PackageCatalog> {
 }
 
 /// A package as the panel and assistants see it (the macOS app's agentPackage fields).
-fn package_json(p: &bivio_core::packages::CatalogPackage, file: Option<&str>) -> serde_json::Value {
+fn package_json(state: &AppState, p: &bivio_core::packages::CatalogPackage, file: Option<&str>, installed: &HashSet<String>) -> serde_json::Value {
+    let ledger = state.ledger.lock().unwrap();
+    let notes: serde_json::Map<String, serde_json::Value> = p.f.iter().filter_map(|f| ledger.note(f).map(|n| (f.clone(), n.into()))).collect();
     serde_json::json!({
         "name": p.n, "summary": p.c, "description": p.d, "topics": p.visible_topics(), "files": p.f, "dependencies": p.dep,
         "license": p.l.clone().unwrap_or_default(), "version": p.v.clone().unwrap_or_default(), "imports": p.imports(),
-        "matched_file": file, "installed_files": [], "ctan_url": format!("https://ctan.org/pkg/{}", p.n),
+        "matched_file": file, "installed_files": p.f.iter().filter(|f| installed.contains(*f)).collect::<Vec<_>>(),
+        "uninstallable": ledger.contains(&p.n), "notes": notes, "ctan_url": format!("https://ctan.org/pkg/{}", p.n),
     })
 }
 
 #[tauri::command]
-async fn search_packages(query: String, topic: Option<String>, limit: Option<usize>) -> Res<serde_json::Value> {
+async fn search_packages(app: tauri::AppHandle, query: String, topic: Option<String>, limit: Option<usize>, installed_only: Option<bool>) -> Res<serde_json::Value> {
     tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
         let catalog = package_catalog()?;
-        let found = catalog.search(&query, topic.as_deref().filter(|t| !t.is_empty()));
+        let installed = state.inventory.installed();
+        let mut found = catalog.search(&query, topic.as_deref().filter(|t| !t.is_empty()));
+        if let Some(wanted) = installed_only {
+            found.retain(|m| catalog.packages[m.index].main_file(m.file.as_deref()).map(|f| installed.contains(&f)).unwrap_or(false) == wanted);
+        }
         let limit = limit.unwrap_or(100).clamp(1, 500);
         Ok(serde_json::json!({
             "total": found.len(),
-            "packages": found.iter().take(limit).map(|m| package_json(&catalog.packages[m.index], m.file.as_deref())).collect::<Vec<_>>(),
+            "packages": found.iter().take(limit).map(|m| package_json(&state, &catalog.packages[m.index], m.file.as_deref(), &installed)).collect::<Vec<_>>(),
         }))
     })
     .await
@@ -469,14 +500,98 @@ async fn search_packages(query: String, topic: Option<String>, limit: Option<usi
 }
 
 #[tauri::command]
-fn get_package(name: String) -> Res<serde_json::Value> {
+fn get_package(state: State<AppState>, name: String) -> Res<serde_json::Value> {
     let catalog = package_catalog()?;
-    catalog.package(&name).map(|p| package_json(p, None)).ok_or_else(|| "NOT_FOUND: No package has that name.".into())
+    catalog.package(&name).map(|p| package_json(&state, p, None, &state.inventory.installed())).ok_or_else(|| "NOT_FOUND: No package has that name.".into())
 }
 
 #[tauri::command]
 fn package_topics() -> Res<Vec<String>> {
     Ok(package_catalog()?.common_topics(40))
+}
+
+/// The day the catalog's checksums are of (Vendor/TeXCatalog/SOURCE.json, "2026-12-02 00:49 UTC").
+fn catalog_day() -> String {
+    let source: serde_json::Value = serde_json::from_str(include_str!("../../../Vendor/TeXCatalog/SOURCE.json")).unwrap_or_default();
+    source["signed"].as_str().and_then(|s| s.split(' ').next()).unwrap_or_default().to_string()
+}
+
+#[derive(Serialize)]
+struct Installed {
+    ok: bool,
+    message: String,
+}
+
+/// Installs one package or class with what it needs. Only the app's Install buttons call this;
+/// assistants have no tool for it. Progress goes to the window as "install-progress".
+#[tauri::command]
+async fn install_package(app: tauri::AppHandle, file: String) -> Res<Installed> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        wait_until_ready(&state);
+        let Ok(_one_at_a_time) = state.building.try_lock() else {
+            return Ok(Installed { ok: false, message: "A build is running. Try again when it finishes.".into() });
+        };
+        let catalog = package_catalog()?;
+        // Its own Stop: Stop and opening another project are about the project's build.
+        let compiler = Compiler { cancel: CancelHandle::default(), ..current_compiler(&state) };
+        let before = state.inventory.installed();
+        let outcome = installer::Installer {
+            catalog,
+            inventory: &state.inventory,
+            compiler: &compiler,
+            scratch: state.builds_root.with_file_name("installs"),
+            sources: installer::default_sources(&catalog_day()),
+            progress: &|line: &str| {
+                let _ = app.emit("install-progress", line);
+            },
+        }
+        .install(&file);
+        let after = state.inventory.installed();
+        let mut ledger = state.ledger.lock().unwrap();
+        let mut saved = Ok(());
+        for package in &outcome.added {
+            saved = saved.and(ledger.record(&package.name, &package.files));
+        }
+        let stored: HashSet<&String> = outcome.added.iter().flat_map(|a| &a.files).collect();
+        saved = saved.and(ledger.record_new(after.difference(&before).filter(|f| !stored.contains(f)), catalog));
+        if outcome.ok {
+            saved = saved.and(ledger.set_note(&file, outcome.note));
+        }
+        let mut message = outcome.message;
+        if let Err(problem) = saved {
+            message += &format!(" Bivio couldn't note this down, so it won't offer Uninstall later ({problem}).");
+        }
+        Ok(Installed { ok: outcome.ok, message })
+    })
+    .await
+    .map_err(e)?
+}
+
+/// Removes a package that came with a click on Install (and only those). Files another installed
+/// package also has stay, and so do the packages it needed, which can be uninstalled on their own.
+#[tauri::command]
+async fn uninstall_package(app: tauri::AppHandle, name: String) -> Res<Installed> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let Ok(_one_at_a_time) = state.building.try_lock() else {
+            return Ok(Installed { ok: false, message: "A build is running. Try again when it finishes.".into() });
+        };
+        let mut ledger = state.ledger.lock().unwrap();
+        if !ledger.contains(&name) {
+            return Ok(Installed { ok: false, message: format!("{name} came with Bivio, so it can't be uninstalled.") });
+        }
+        let files = ledger.files_only_in(&name);
+        state.inventory.remove(&files);
+        let installed = state.inventory.installed();
+        if let Some(left) = files.iter().find(|f| installed.contains(*f)) {
+            return Ok(Installed { ok: false, message: format!("{left} couldn't be deleted; another program may have it open. Try again.") });
+        }
+        ledger.remove(&name).map_err(e)?;
+        Ok(Installed { ok: true, message: format!("Uninstalled {name}. Documents that load it will offer to install it again.") })
+    })
+    .await
+    .map_err(e)?
 }
 
 /// Opens a package's page on CTAN in the browser. Only catalog package names.
@@ -693,9 +808,11 @@ pub fn run() {
             let resources = app.path().resource_dir().unwrap_or_default();
             let data = app.path().app_local_data_dir()?;
             let cache = data.join("TeXCache");
+            let packages = data.join("Packages");
             let compiler = Arc::new(Compiler {
                 tectonic: find_tectonic(&resources),
                 cache: cache.clone(),
+                package_folder: Some(packages.clone()),
                 texlive: TexLive::find(),
                 texlive_data: data.join("TeXLive"),
                 cancel: CancelHandle::default(),
@@ -707,6 +824,7 @@ pub fn run() {
             // First launch: copy the package cache that ships with the app, so ordinary documents
             // compile offline from the start. Copied to a side folder, then renamed into place.
             let seed = resources.join("TeXCache");
+            let inventory = Inventory::new(cache.clone(), packages);
             let empty = std::fs::read_dir(&cache).map(|mut d| d.next().is_none()).unwrap_or(true);
             {
                 let (ready, compiler) = (ready.clone(), compiler.clone());
@@ -730,6 +848,8 @@ pub fn run() {
             app.manage(AppState {
                 project: Mutex::new(None),
                 compiler,
+                inventory,
+                ledger: Mutex::new(Ledger::open(data.join("Installed Packages.json"))),
                 builds_root: app.path().app_cache_dir()?.join("builds"),
                 last_good: Mutex::new(None),
                 building: Mutex::new(()),
@@ -776,6 +896,8 @@ pub fn run() {
             search_packages,
             get_package,
             package_topics,
+            install_package,
+            uninstall_package,
             open_ctan,
             sha256_hex,
             allow_sandbox_access,

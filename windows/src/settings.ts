@@ -64,6 +64,7 @@ export function applyAppearance(a: Appearance) {
   root.dataset.scheme = scheme.toLowerCase().replace(" ", "-");
   root.style.setProperty("--ed-font", a.fontName === "System Monospaced" ? `"Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace` : `"${a.fontName}", monospace`);
   root.style.setProperty("--ed-size", `${a.fontSize}px`);
+  root.style.setProperty("--pkg-size", `${a.packageReadingSize}px`);
   root.style.setProperty("--ed-line", String(1.35 * a.lineHeight));
   document.getElementById("page-badge")?.classList.toggle("hidden", !a.showPageNumber);
 }
@@ -90,6 +91,7 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
     <div class="settings-row"><label for="set-size">Text size</label><select id="set-size">${options(Array.from({ length: FONT_SIZES.max - FONT_SIZES.min + 1 }, (_, i) => i + FONT_SIZES.min), (v) => `${v} pt`)}</select></div>
     <div class="settings-row"><label for="set-scheme">Color scheme</label><select id="set-scheme">${options(SCHEMES)}</select></div>
     <div class="settings-row"><label for="set-spacing">Line spacing</label><select id="set-spacing">${options(LINE_SPACINGS, (v) => Number(v).toFixed(v === 1.25 ? 2 : 1))}</select></div>
+    <div class="settings-row"><label for="set-reading">Package descriptions</label><select id="set-reading">${options(Array.from({ length: FONT_SIZES.max - FONT_SIZES.min + 1 }, (_, i) => i + FONT_SIZES.min), (v) => `${v} pt`)}</select></div>
     <div class="settings-preview"><span class="p-com">% Preview</span>\n<span class="p-cmd">\\section</span>{Your next idea}\nEnergy: <span class="p-math">$E = mc^2$</span></div>
     <h3 id="pane-compilation">Compiling</h3>
     <div class="settings-row"><label for="set-engine">Default compiler</label><select id="set-engine"><option value="">Automatic</option>${engines.filter((e) => e.available).map((e) => `<option value="${e.id}">${e.title}</option>`).join("")}</select></div>
@@ -106,6 +108,7 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
   $<HTMLSelectElement>("set-size").value = String(a.fontSize);
   $<HTMLSelectElement>("set-scheme").value = a.scheme;
   $<HTMLSelectElement>("set-spacing").value = String(a.lineHeight);
+  $<HTMLSelectElement>("set-reading").value = String(a.packageReadingSize);
   $<HTMLSelectElement>("set-engine").value = a.defaultEngine ?? "";
   $<HTMLInputElement>("set-page").checked = a.showPageNumber;
   const read = (): Appearance => normalize({
@@ -114,6 +117,7 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
     fontSize: Number($<HTMLSelectElement>("set-size").value),
     scheme: $<HTMLSelectElement>("set-scheme").value,
     lineHeight: Number($<HTMLSelectElement>("set-spacing").value),
+    packageReadingSize: Number($<HTMLSelectElement>("set-reading").value),
     defaultEngine: $<HTMLSelectElement>("set-engine").value || null,
     showPageNumber: $<HTMLInputElement>("set-page").checked,
   });

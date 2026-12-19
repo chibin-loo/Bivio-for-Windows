@@ -220,13 +220,13 @@ pub fn reason_for(raw_message: &str, log: &str) -> Option<Reason> {
         if ext == "sty" {
             return Some(r(
                 format!("The package {base} isn't installed"),
-                format!("Check the spelling in \\usepackage{{{base}}}. If it's right, click Download to fetch it."),
+                format!("Check the spelling in \\usepackage{{{base}}}. If it's right, install the package from the Packages panel."),
             ));
         }
         if ext == "cls" {
             return Some(r(
                 format!("The document class {base} isn't installed"),
-                format!("Check the spelling in \\documentclass{{{base}}}. If it's right, click Download to fetch it."),
+                format!("Check the spelling in \\documentclass{{{base}}}. If it's right, install the class from the Packages panel."),
             ));
         }
         return Some(r(format!("Can't find the file {name}"), "Check the name and folder. Paths start from the main document's folder."));

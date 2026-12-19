@@ -21,4 +21,10 @@ fn search_ranks_like_the_macos_app() {
     assert_eq!(c.owner("afoot.sty"), Some("arabtex"));
     assert!(c.package("booktabs").unwrap().imports().contains(&"\\usepackage{booktabs}".to_string()));
     assert!(!c.common_topics(40).is_empty());
+    let tools = c.package("tools").unwrap();
+    assert_eq!(tools.main_file(Some("longtable")).as_deref(), Some("longtable.sty"));
+    assert_eq!(c.package("booktabs").unwrap().main_file(None).as_deref(), Some("booktabs.sty"));
+    assert!(tools.main_file(None).unwrap().ends_with(".sty"));
+    // Every package can be checked when it is downloaded.
+    assert!(c.packages.iter().all(|p| p.h.as_ref().map(|h| h.len() == 128).unwrap_or(false) && p.z.unwrap_or(0) > 0));
 }
