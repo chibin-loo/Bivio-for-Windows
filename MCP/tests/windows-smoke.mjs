@@ -113,9 +113,19 @@ const exported = await tool('export_pdf');
 assert.equal(path.resolve(exported.path).toLowerCase(), path.resolve(project, 'report.pdf').toLowerCase());
 record('a failed build reports its issue and log; export_pdf refuses it, then builds and exports once fixed');
 
+const settingsBefore = await tool('get_settings');
+const changed = await tool('set_settings', { expected_settings_sha256: settingsBefore.settings_sha256, settings: { font_size: 21, color_scheme: 'Solarized Dark', line_spacing: 1.5 } });
+assert.equal(changed.values.font_size, 21);
+assert.equal(changed.values.color_scheme, 'Solarized Dark');
+await tool('set_settings', { expected_settings_sha256: settingsBefore.settings_sha256, settings: { font_size: 20 } }, 'SETTINGS_CONFLICT');
+await tool('set_settings', { expected_settings_sha256: changed.settings_sha256, settings: { font_size: 20, font_name: 'No Such Font Bivio Fixture' } }, 'INVALID_ARGUMENT');
+assert.equal((await tool('get_settings')).values.font_size, 21);
+await tool('set_settings', { expected_settings_sha256: changed.settings_sha256, settings: { font_size: settingsBefore.values.font_size, color_scheme: settingsBefore.values.color_scheme, line_spacing: settingsBefore.values.line_spacing } });
+record('get_settings and set_settings: changes apply, stale and invalid patches change nothing');
+
 const engines = (await tool('get_state')).engines;
 if (!engines.includes('lualatex')) await tool('set_options', { engine: 'lualatex' }, 'ENGINE_UNAVAILABLE');
-await tool('get_settings', {}, 'UNSUPPORTED');
+await tool('list_shortcuts', {}, 'UNSUPPORTED');
 const stale = await client.callTool({ name: 'list_files', arguments: { session_id: '00000000-0000-4000-8000-000000000000' } });
 assert.equal(stale.isError, true);
 record('unavailable engines, unsupported tools and stale sessions are refused');

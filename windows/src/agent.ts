@@ -45,6 +45,9 @@ export interface AgentContext {
   goToLine(line: number): void;
   showSymbols(show: boolean): void;
   showPackages(show: boolean): void;
+  settings(): Promise<{ settings_sha256: string } & Record<string, unknown>>;
+  setSettings(patch: Record<string, unknown>): Promise<unknown>;
+  showSettings(): Promise<void>;
 }
 interface Box { x: number; y: number; w: number; h: number }
 
@@ -306,6 +309,19 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
     }
     case "get_package":
       try { return await invoke("get_package", { name: String(params.name ?? "") }); } catch (e) { return fail("NOT_FOUND", String(e).replace(/^NOT_FOUND: /, "")); }
+    case "get_settings":
+      return ctx.settings();
+    case "set_settings": {
+      const now = await ctx.settings();
+      if (params.expected_settings_sha256 !== now.settings_sha256) fail("SETTINGS_CONFLICT", "Settings changed since they were read. Call get_settings again.");
+      const patch = (params.settings ?? {}) as Record<string, unknown>;
+      if (!Object.keys(patch).length) fail("INVALID_ARGUMENT", "Provide a nonempty settings patch.");
+      try {
+        return await ctx.setSettings(patch);
+      } catch (e) {
+        return fail((e as { code?: string }).code ?? "APP_ERROR", String((e as Error).message ?? e));
+      }
+    }
     case "reveal_file":
       await call("reveal", { path: relative(ctx, params.path) });
       return { revealed: true };
@@ -313,6 +329,7 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       if (params.view === "symbols") ctx.showSymbols(true);
       else if (params.view === "packages") { ctx.showSymbols(false); ctx.showPackages(true); }
       else if (params.view === "editor") { ctx.showSymbols(false); ctx.showPackages(false); }
+      else if (params.view === "settings") await ctx.showSettings();
       else fail("UNSUPPORTED", `The ${params.view} view isn't in Bivio for Windows yet.`);
       return { view: params.view };
     }

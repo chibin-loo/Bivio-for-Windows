@@ -416,7 +416,7 @@ impl Compiler {
             extra_readable.push(texlive.root());
             extra_readable.extend(texlive.support_folders());
             extra_writable.push(texmf_var.clone());
-            if texlive.is_miktex() {
+            if texlive.is_miktex() && jailed {
                 // MiKTeX writes its per-user settings, data and logs as it runs; in the sandbox
                 // they go to a private folder for the project instead of the user's own.
                 let miktex = self.texlive_data.join(path_key(req.project)).join("miktex");
@@ -434,7 +434,11 @@ impl Compiler {
             if let Ok(joined) = std::env::join_paths(path) {
                 env.push(("PATH".into(), joined.to_string_lossy().into()));
             }
-            let options = ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", "-no-shell-escape"];
+            let mut options = vec!["-synctex=1", "-interaction=nonstopmode", "-file-line-error", "-no-shell-escape"];
+            if texlive.is_miktex() {
+                // MiKTeX ignores max_print_line in the environment; its engines take options.
+                options.extend(["--max-print-line=10000", "--error-line=254", "--half-error-line=238"]);
+            }
             // MiKTeX's latexmk needs a separate Perl installation, which the sandbox can't reach.
             if let Some(latexmk) = texlive.tool("latexmk").filter(|_| !texlive.is_miktex()) {
                 let mut args = vec![req.engine.latexmk_flag().to_string(), format!("-outdir={out_s}")];
@@ -559,8 +563,20 @@ impl Compiler {
         // MiKTeX says what went wrong in its own log; in the sandbox that is in the project's
         // private MiKTeX folder. Its end goes in the build log, for Details.
         if !ok && req.engine != Engine::Builtin && self.texlive.as_ref().map(|t| t.is_miktex()).unwrap_or(false) {
-            let logs = self.texlive_data.join(path_key(req.project)).join("miktex").join("data").join("miktex").join("log");
-            if let Some(newest) = fs::read_dir(&logs).into_iter().flatten().flatten().max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok()) {
+            // The project's private MiKTeX folder (sandboxed), or the user's own (not).
+            let logs = if jailed {
+                self.texlive_data.join(path_key(req.project)).join("miktex").join("data").join("miktex").join("log")
+            } else {
+                std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("MiKTeX").join("miktex").join("log")
+            };
+            let program = req.engine.program().unwrap_or("");
+            let newest = fs::read_dir(&logs)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(program))
+                .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+            if let Some(newest) = newest {
                 if let Ok(text) = fs::read(newest.path()) {
                     let text = String::from_utf8_lossy(&text);
                     let tail: Vec<&str> = text.lines().rev().take(40).collect();

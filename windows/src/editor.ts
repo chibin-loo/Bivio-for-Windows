@@ -14,24 +14,27 @@ import { tags as t } from "@lezer/highlight";
 import { latexCompletions } from "./latex";
 
 const highlight = HighlightStyle.define([
-  { tag: t.keyword, color: "#1b5e4a" },
-  { tag: t.tagName, color: "#1b5e4a", fontWeight: "600" },
-  { tag: t.comment, color: "#8a8f87", fontStyle: "italic" },
-  { tag: [t.bracket, t.paren, t.brace], color: "#7a5c2e" },
-  { tag: t.atom, color: "#7a3e9d" },
-  { tag: t.number, color: "#a1562b" },
-  { tag: t.string, color: "#a1562b" },
-  { tag: t.variableName, color: "#2b5d9c" },
-  { tag: t.special(t.variableName), color: "#7a3e9d" },
+  // Colors come from the color scheme (style.css), so Settings changes them without a reload.
+  { tag: t.keyword, color: "var(--hl-command)" },
+  { tag: t.tagName, color: "var(--hl-command)", fontWeight: "600" },
+  { tag: t.comment, color: "var(--hl-comment)", fontStyle: "italic" },
+  { tag: [t.bracket, t.paren, t.brace], color: "var(--hl-bracket)" },
+  { tag: t.atom, color: "var(--hl-math)" },
+  { tag: t.number, color: "var(--hl-number)" },
+  { tag: t.string, color: "var(--hl-number)" },
+  { tag: t.variableName, color: "var(--hl-variable)" },
+  { tag: t.special(t.variableName), color: "var(--hl-math)" },
 ]);
 
 const theme = EditorView.theme({
-  "&": { height: "100%", fontSize: "14px" },
-  ".cm-scroller": { fontFamily: "'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace", lineHeight: "1.55" },
-  ".cm-content": { padding: "10px 0" },
-  ".cm-gutters": { background: "transparent", border: "none", color: "#a3a79f" },
-  ".cm-activeLine": { background: "rgba(20, 82, 63, 0.05)" },
-  ".cm-activeLineGutter": { background: "transparent", color: "#4b5049" },
+  "&": { height: "100%", fontSize: "var(--ed-size)", background: "var(--ed-bg)", color: "var(--ed-fg)" },
+  ".cm-scroller": { fontFamily: "var(--ed-font)", lineHeight: "var(--ed-line)" },
+  ".cm-content": { padding: "10px 0", caretColor: "var(--ed-fg)" },
+  ".cm-cursor": { borderLeftColor: "var(--ed-fg)" },
+  ".cm-gutters": { background: "transparent", border: "none", color: "var(--ed-gutter)" },
+  ".cm-activeLine": { background: "var(--ed-active)" },
+  ".cm-activeLineGutter": { background: "transparent", color: "var(--ed-fg)" },
+  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": { background: "var(--accent-soft) !important" },
   ".cm-flash": { background: "rgba(255, 214, 102, 0.55)" },
 });
 

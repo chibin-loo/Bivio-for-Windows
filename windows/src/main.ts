@@ -10,6 +10,7 @@ import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
 import { startAgent } from "./agent";
 import { PackagePanel } from "./packages";
+import { applyAppearance, loadAppearance, openSettings, saveAppearance, normalize, availableFonts, SCHEMES, LINE_SPACINGS, FONT_SIZES, DEFAULTS, type Appearance } from "./settings";
 
 type Engine = "builtin" | "pdflatex" | "lualatex" | "xelatex";
 interface FileEntry { path: string; isDir: boolean; depth: number }
@@ -62,7 +63,14 @@ let collapsed = new Set<string>();
 
 const hooks = { onChange: () => edited(), onShowInPdf: (line: number) => showInPdf(line) };
 const editor = new SourceEditor($("editor"), hooks);
-const pdf = new PdfView($("pdf-scroll"), $("pdf-pages"), $("pdf-empty"));
+const pdf = new PdfView($("pdf-scroll"), $("pdf-pages"), $("pdf-empty"), $("page-badge"));
+let appearance: Appearance = DEFAULTS;
+
+async function setAppearance(a: Appearance) {
+  appearance = a;
+  applyAppearance(a);
+  await saveAppearance(a);
+}
 const symbolPanel = new SymbolPanel($("symbols"), { insert: (text) => editor.insert(text), addImports: (lines) => addToPreamble(lines) });
 const packagePanel = new PackagePanel($("packages"), { addImports: (lines) => addToPreamble(lines), onOpen: () => symbolPanel.toggle(false) });
 
@@ -645,6 +653,7 @@ function wire() {
   $("btn-export").onclick = exportPdf;
   $("btn-symbols").onclick = () => { packagePanel.toggle(false); symbolPanel.toggle(); };
   $("btn-packages").onclick = () => packagePanel.toggle();
+  $("btn-settings").onclick = showSettings;
   pdf.onDoubleClick(showInSource);
   $("btn-log").onclick = () => toggleLog();
   $("btn-log-close").onclick = () => toggleLog(false);
@@ -709,7 +718,7 @@ function wire() {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     const k = e.key.toLowerCase();
     const actions: Record<string, () => void> = {
-      enter: () => compile(), s: () => flush(), j: () => showInPdf(editor.cursorLine), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
+      enter: () => compile(), s: () => flush(), j: () => showInPdf(editor.cursorLine), ",": () => showSettings(), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
       "=": () => pdf.zoomBy(1.2), "+": () => pdf.zoomBy(1.2), "-": () => pdf.zoomBy(1 / 1.2), "0": () => pdf.fit(),
     };
     if (e.shiftKey && k === "o") { e.preventDefault(); chooseTexFile(); return; }
@@ -779,6 +788,15 @@ async function selfTest(out: string) {
   const found = await symbolPanel.drawForTest(arrow);
   report.symbolTop5 = found.slice(0, 5);
   report.symbolsOk = found.slice(0, 10).some((c) => c.includes("rightarrow") || c === "\\to");
+  // Settings: a color scheme changes the editor's colors; the page badge shows where the PDF is.
+  const editorBg = () => getComputedStyle(document.querySelector(".cm-editor")!).backgroundColor;
+  const saved = appearance;
+  const light = editorBg();
+  await setAppearance({ ...appearance, scheme: "Dark", showPageNumber: true });
+  report.darkEditor = editorBg();
+  report.pageBadge = $("page-badge").textContent;
+  report.settingsOk = report.darkEditor !== light && /^Page \d+ of \d+$/.test(String(report.pageBadge));
+  await setAppearance(saved);
   // Packages: the catalog finds longtable inside tools, as on macOS.
   symbolPanel.toggle(false);
   packagePanel.toggle(true);
@@ -802,8 +820,62 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.syncOk && report.symbolsOk && report.packagesOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.syncOk && report.symbolsOk && report.packagesOk && report.settingsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
+}
+
+async function showSettings() {
+  openSettings(appearance, await invoke<EngineInfo[]>("engines"), (a) => setAppearance(a));
+}
+
+/** Settings for assistants: the macOS fields, guarded by a hash of their current values. */
+async function agentSettings() {
+  const values = {
+    font_name: appearance.fontName, font_size: appearance.fontSize, color_scheme: appearance.scheme, line_spacing: appearance.lineHeight,
+    package_reading_size: appearance.packageReadingSize, default_engine: appearance.defaultEngine ?? "builtin", project_engine: project?.engine ?? null,
+    auto: prefs.auto, show_page_number: appearance.showPageNumber,
+  };
+  const engines = (await invoke<EngineInfo[]>("engines")).filter((e) => e.available).map((e) => e.id);
+  return {
+    values,
+    choices: { fonts: availableFonts(), font_sizes: { min: FONT_SIZES.min, max: FONT_SIZES.max }, color_schemes: SCHEMES, line_spacings: LINE_SPACINGS, engines },
+    settings_sha256: await invoke<string>("sha256_hex", { text: JSON.stringify(values) }),
+  };
+}
+
+async function agentSetSettings(patch: Record<string, unknown>) {
+  const allowed = ["font_name", "font_size", "color_scheme", "line_spacing", "package_reading_size", "default_engine", "project_engine", "auto", "show_page_number"];
+  const bad = Object.keys(patch).find((k) => !allowed.includes(k));
+  if (bad) throw Object.assign(new Error(`Unknown setting ${bad}`), { code: "INVALID_ARGUMENT" });
+  // Checked whole before anything changes.
+  const engines = (await invoke<EngineInfo[]>("engines")).filter((e) => e.available).map((e) => e.id);
+  const check = (ok: boolean, what: string) => { if (!ok) throw Object.assign(new Error(`Invalid ${what}`), { code: "INVALID_ARGUMENT" }); };
+  if ("font_name" in patch) check(availableFonts().includes(String(patch.font_name)), "font_name: not an installed monospaced font");
+  if ("font_size" in patch) check(Number.isInteger(patch.font_size) && Number(patch.font_size) >= FONT_SIZES.min && Number(patch.font_size) <= FONT_SIZES.max, "font_size");
+  if ("package_reading_size" in patch) check(Number.isInteger(patch.package_reading_size) && Number(patch.package_reading_size) >= FONT_SIZES.min && Number(patch.package_reading_size) <= FONT_SIZES.max, "package_reading_size");
+  if ("color_scheme" in patch) check(SCHEMES.includes(String(patch.color_scheme)), "color_scheme");
+  if ("line_spacing" in patch) check(LINE_SPACINGS.includes(Number(patch.line_spacing)), "line_spacing");
+  for (const k of ["default_engine", "project_engine"]) if (k in patch) check(engines.includes(String(patch[k]) as Engine), `${k}: not installed`);
+  for (const k of ["auto", "show_page_number"]) if (k in patch) check(typeof patch[k] === "boolean", k);
+  if ("project_engine" in patch && !project) throw Object.assign(new Error("No project is open"), { code: "NO_PROJECT" });
+  const next = normalize({
+    ...appearance,
+    ...("font_name" in patch ? { fontName: String(patch.font_name) } : {}),
+    ...("font_size" in patch ? { fontSize: Number(patch.font_size) } : {}),
+    ...("color_scheme" in patch ? { scheme: String(patch.color_scheme) } : {}),
+    ...("line_spacing" in patch ? { lineHeight: Number(patch.line_spacing) } : {}),
+    ...("package_reading_size" in patch ? { packageReadingSize: Number(patch.package_reading_size) } : {}),
+    ...("default_engine" in patch ? { defaultEngine: String(patch.default_engine) } : {}),
+    ...("show_page_number" in patch ? { showPageNumber: Boolean(patch.show_page_number) } : {}),
+  });
+  await setAppearance(next);
+  if ("auto" in patch) { prefs.auto = Boolean(patch.auto); $<HTMLInputElement>("chk-auto").checked = prefs.auto; }
+  if ("project_engine" in patch && patch.project_engine !== project?.engine) {
+    project = await invoke<ProjectInfo>("set_engine", { engine: patch.project_engine });
+    $<HTMLSelectElement>("sel-engine").value = String(patch.project_engine);
+    compile();
+  }
+  return agentSettings();
 }
 
 function wireAgent() {
@@ -843,10 +915,15 @@ function wireAgent() {
     goToLine: (line) => editor.goToLine(line),
     showSymbols: (show) => { if (show) packagePanel.toggle(false); symbolPanel.toggle(show); },
     showPackages: (show) => packagePanel.toggle(show),
+    settings: () => agentSettings(),
+    setSettings: (patch) => agentSetSettings(patch),
+    showSettings: () => showSettings(),
   });
 }
 
 async function start() {
+  appearance = await loadAppearance();
+  applyAppearance(appearance);
   wire();
   wireAgent();
   const selftest = await invoke<string | null>("selftest_path");

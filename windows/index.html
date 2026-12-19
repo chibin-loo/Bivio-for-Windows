@@ -28,6 +28,7 @@
           <button id="btn-symbols" title="Symbols: search or draw a symbol (Ctrl+Shift+S)">Symbols</button>
           <button id="btn-export" title="Export PDF beside the main document (Ctrl+E)">Export PDF</button>
           <button id="btn-log" title="Build log">Log</button>
+          <button id="btn-settings" class="icon" title="Settings (Ctrl+,)" aria-label="Settings">⚙</button>
         </div>
         <div class="spacer"></div>
         <span id="status" aria-live="polite"></span>
@@ -70,6 +71,7 @@
           </div>
           <div id="viewing-bar" class="hidden"><span id="viewing-name"></span><button id="btn-back-pdf" class="link">Back to Document PDF</button></div>
           <div id="pdf-scroll"><div id="pdf-pages"></div><div id="pdf-empty">The PDF appears here after the first successful build.</div></div>
+          <div id="page-badge" class="hidden" aria-live="polite"></div>
           <div id="pdf-zoom">
             <button id="btn-zoom-out" class="icon" title="Zoom Out (Ctrl+-)">−</button>
             <button id="btn-zoom-fit" title="Fit PDF to Window (Ctrl+0)">Fit</button>

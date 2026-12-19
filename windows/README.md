@@ -30,14 +30,15 @@ anyway**. It installs for the current user only, with no administrator rights.
 - **Files:** a sidebar with the main-document star; New File and New Folder; Rename, Duplicate, Delete (to the Recycle Bin); drag to move. Projects keep `.bivio/project.json`, so a project opens the same on both systems.
 - **Symbols:** search the catalog or draw a symbol. Detexify's recognizer, ported from `SymbolLibrary.swift`, runs on the same catalog and handwriting data. Insert it, and add its package to the preamble.
 - **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), read what a package does, and add it to the preamble or open its CTAN page.
+- **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
 - **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, and a sample report.
 
 ### Not ported yet
 
 - Installing and uninstalling packages from the Packages panel (`PackageInstaller.swift`). With the built-in compiler, a document that needs a package the cache lacks shows **Download and recompile**; TeX Live and MiKTeX have their own package managers.
-- Settings: fonts, colors, line spacing, shortcuts, page badge.
-- `get_settings`, `set_settings`, the shortcut tools, `get_pdf_text`, `get_file_info`, `execute_latex_command` and `open_external`. The bridge answers these with `UNSUPPORTED`.
+- Custom keyboard shortcuts, and the package reading size (stored for assistants, but nothing uses it yet).
+- The shortcut tools, `get_pdf_text`, `get_file_info`, `execute_latex_command` and `open_external`. The bridge answers these with `UNSUPPORTED`.
 - Code signing, auto-update, and a single running copy.
 
 ## The build sandbox on Windows

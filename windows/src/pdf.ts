@@ -18,7 +18,8 @@ export class PdfView {
   private renderId = 0;
   private resizeTimer = 0;
 
-  constructor(private scroller: HTMLElement, private pages: HTMLElement, private empty: HTMLElement) {
+  constructor(private scroller: HTMLElement, private pages: HTMLElement, private empty: HTMLElement, private badge?: HTMLElement) {
+    scroller.addEventListener("scroll", () => this.updateBadge(), { passive: true });
     new ResizeObserver(() => {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => this.rerender(), 150);
@@ -37,7 +38,19 @@ export class PdfView {
   clear() {
     this.data = null;
     this.pages.replaceChildren();
+    if (this.badge) this.badge.textContent = "";
     this.empty.classList.remove("hidden");
+  }
+
+  /** "Page 3 of 12": the page under the middle of the preview. */
+  private updateBadge() {
+    if (!this.badge) return;
+    const wraps = Array.from(this.pages.querySelectorAll<HTMLElement>(".pdf-page-wrap"));
+    if (!wraps.length) { this.badge.textContent = ""; return; }
+    const middle = this.scroller.scrollTop + this.scroller.clientHeight / 2;
+    let page = 1;
+    for (const w of wraps) if (w.offsetTop <= middle) page = Number(w.dataset.page);
+    this.badge.textContent = `Page ${page} of ${wraps.length}`;
   }
 
   pageHeight(page: number): number | null {
@@ -141,6 +154,7 @@ export class PdfView {
       this.pages.replaceChildren(...Array.from(holder.childNodes));
       this.scales = scales;
       this.heights = heights;
+      this.updateBadge();
       this.empty.classList.add("hidden");
       const max = this.scroller.scrollHeight - this.scroller.clientHeight;
       this.scroller.scrollTop = ratioY * max;

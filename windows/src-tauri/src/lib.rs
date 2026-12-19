@@ -89,6 +89,15 @@ fn info(p: &Project) -> ProjectInfo {
 }
 
 fn default_engine(c: &Compiler) -> Engine {
+    default_engine_with(c, None)
+}
+
+/// The compiler for projects that haven't chosen one: the one picked in Settings if it's
+/// installed, else the built-in one, else the first TeX Live engine.
+fn default_engine_with(c: &Compiler, chosen: Option<Engine>) -> Engine {
+    if let Some(e) = chosen.filter(|e| c.engine_available(*e) || (*e != Engine::Builtin && TexLive::find().map(|t| t.has(*e)).unwrap_or(false))) {
+        return e;
+    }
     if c.engine_available(Engine::Builtin) {
         return Engine::Builtin;
     }
@@ -115,15 +124,19 @@ fn startup_path(state: State<AppState>) -> Option<String> {
     state.startup_path.clone()
 }
 
+fn chosen_default(state: &AppState) -> Option<Engine> {
+    settings_value(&state.settings_path, "defaultEngine").and_then(|v| v.as_str().and_then(Engine::from_id))
+}
+
 #[tauri::command]
 fn open_project(state: State<AppState>, path: String) -> Res<ProjectInfo> {
-    let p = Project::open(Path::new(&path), default_engine(&state.compiler)).map_err(e)?;
+    let p = Project::open(Path::new(&path), default_engine_with(&state.compiler, chosen_default(&state))).map_err(e)?;
     Ok(install(&state, p))
 }
 
 #[tauri::command]
 fn create_project(state: State<AppState>, path: String) -> Res<ProjectInfo> {
-    let p = Project::create(Path::new(&path), default_engine(&state.compiler)).map_err(e)?;
+    let p = Project::create(Path::new(&path), default_engine_with(&state.compiler, chosen_default(&state))).map_err(e)?;
     Ok(install(&state, p))
 }
 
@@ -445,6 +458,26 @@ fn settings_value(path: &Path, key: &str) -> Option<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(&text).ok()?.get(key).cloned()
 }
 
+/// The app's settings (settings.json): appearance, default compiler, page badge, MiKTeX choice.
+#[tauri::command]
+fn app_settings(state: State<AppState>) -> serde_json::Value {
+    std::fs::read_to_string(&state.settings_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Merges a patch into settings.json.
+#[tauri::command]
+fn save_app_settings(state: State<AppState>, patch: serde_json::Map<String, serde_json::Value>) -> Res<serde_json::Value> {
+    let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&state.settings_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    for (k, v) in patch {
+        all.insert(k, v);
+    }
+    if let Some(dir) = state.settings_path.parent() {
+        std::fs::create_dir_all(dir).map_err(e)?;
+    }
+    bivio_core::project::write_atomic(&state.settings_path, serde_json::to_string_pretty(&all).map_err(e)?.as_bytes()).map_err(e)?;
+    Ok(serde_json::Value::Object(all))
+}
+
 /// Remembers the user's choice to run MiKTeX without the sandbox (or to stop).
 #[tauri::command]
 fn set_miktex_without_sandbox(state: State<AppState>, allowed: bool) -> Res<()> {
@@ -662,6 +695,8 @@ pub fn run() {
             sha256_hex,
             allow_sandbox_access,
             set_miktex_without_sandbox,
+            app_settings,
+            save_app_settings,
             build_pdf_path,
             bridge::agent_reply,
             bridge::agent_address,
