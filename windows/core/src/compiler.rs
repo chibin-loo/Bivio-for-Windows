@@ -95,6 +95,37 @@ impl TexLive {
     pub fn has(&self, engine: Engine) -> bool {
         engine.program().map(|p| self.tool(p).is_some()).unwrap_or(true)
     }
+    pub fn is_miktex(&self) -> bool {
+        self.bin.to_string_lossy().to_lowercase().contains("miktex")
+    }
+
+    /// The installation's top folder: TeX Live's <root>\bin\windows, MiKTeX's <root>\miktex\bin\x64.
+    pub fn root(&self) -> PathBuf {
+        let mut p = self.bin.clone();
+        if p.parent().and_then(|b| b.file_name()).map(|n| n.eq_ignore_ascii_case("bin")).unwrap_or(false) {
+            p = p.parent().unwrap().parent().unwrap_or(&p).to_path_buf();
+        } else if p.file_name().map(|n| n.eq_ignore_ascii_case("bin")).unwrap_or(false) {
+            p = p.parent().unwrap_or(&p).to_path_buf();
+        }
+        if p.file_name().map(|n| n.eq_ignore_ascii_case("miktex")).unwrap_or(false) {
+            p = p.parent().unwrap_or(&p).to_path_buf();
+        }
+        p
+    }
+
+    /// Folders outside the installation that the distribution reads: MiKTeX keeps its settings
+    /// and package database per user and per machine.
+    pub fn support_folders(&self) -> Vec<PathBuf> {
+        if !self.is_miktex() {
+            return vec![];
+        }
+        ["LOCALAPPDATA", "APPDATA", "ProgramData"]
+            .iter()
+            .filter_map(|v| std::env::var_os(v).map(|p| PathBuf::from(p).join("MiKTeX")))
+            .filter(|p| p.is_dir())
+            .collect()
+    }
+
     /// For menus: "TeX Live 2026", "MiKTeX", or the folder.
     pub fn place(&self) -> String {
         let s = self.bin.to_string_lossy();
@@ -288,7 +319,12 @@ impl Compiler {
         fs::create_dir_all(&temporary)?;
         // In the sandbox the compiler reads a copy of the project, never the project itself, so no
         // permission on the user's own files is ever changed.
-        let jailed = req.engine == Engine::Builtin && self.sandbox && procctl::JAIL_SUPPORTED;
+        let jailed = self.sandbox && procctl::JAIL_SUPPORTED;
+        // What the sandbox may read and write besides the project copy and the output folder.
+        let mut extra_readable: Vec<PathBuf> = Vec::new();
+        let mut extra_writable: Vec<PathBuf> = Vec::new();
+        // Without latexmk the engine runs again while LaTeX asks for it (up to three runs).
+        let mut rerun_engine = false;
         let mirror = req.output.parent().unwrap_or(req.output).join("source");
         let main_path: PathBuf = if jailed {
             sync_mirror(req.project, &mirror)?;
@@ -347,6 +383,10 @@ impl Compiler {
             args.push(main_path.to_string_lossy().into());
             runs.push((tectonic, args));
             env.push(("TECTONIC_CACHE_DIR".into(), self.cache.to_string_lossy().into()));
+            // Tectonic reads its optional settings (%APPDATA%\TectonicProject\Tectonic) on every
+            // run, and writes formats and downloaded packages to its cache (as on macOS).
+            extra_readable.extend(tectonic_config_folder().filter(|p| p.is_dir()));
+            extra_writable.push(self.cache.clone());
         } else {
             let tool = self.texlive.as_ref().and_then(|t| req.engine.program().and_then(|p| t.tool(p)));
             let (Some(texlive), Some(engine_tool)) = (self.texlive.as_ref(), tool) else {
@@ -360,6 +400,9 @@ impl Compiler {
             fs::create_dir_all(&texmf_var)?;
             env.push(("TEXMFVAR".into(), texmf_var.to_string_lossy().into()));
             env.push(("TEXMFCACHE".into(), texmf_var.to_string_lossy().into()));
+            extra_readable.push(texlive.root());
+            extra_readable.extend(texlive.support_folders());
+            extra_writable.push(texmf_var.clone());
             let mut path = vec![texlive.bin.clone()];
             if let Some(p) = std::env::var_os("PATH") {
                 path.extend(std::env::split_paths(&p));
@@ -368,36 +411,41 @@ impl Compiler {
                 env.push(("PATH".into(), joined.to_string_lossy().into()));
             }
             let options = ["-synctex=1", "-interaction=nonstopmode", "-file-line-error", "-no-shell-escape"];
-            if let Some(latexmk) = texlive.tool("latexmk") {
+            // MiKTeX's latexmk needs a separate Perl installation, which the sandbox can't reach.
+            if let Some(latexmk) = texlive.tool("latexmk").filter(|_| !texlive.is_miktex()) {
                 let mut args = vec![req.engine.latexmk_flag().to_string(), format!("-outdir={out_s}")];
                 args.extend(options.iter().map(|o| format!("-latexoption={o}")));
                 args.push(main_name.clone());
                 runs.push((latexmk, args));
             } else {
-                // No latexmk: two runs settle references and the table of contents.
+                // No latexmk: two runs settle references and the table of contents, a third when
+                // LaTeX still asks for one.
                 let mut args: Vec<String> = options.iter().map(|s| s.to_string()).collect();
                 args.push(format!("-output-directory={out_s}"));
                 args.push(main_name.clone());
-                runs.push((engine_tool.clone(), args.clone()));
-                runs.push((engine_tool, args));
+                for _ in 0..3 {
+                    runs.push((engine_tool.clone(), args.clone()));
+                }
+                rerun_engine = true;
             }
         }
 
         let jail = jailed.then(|| procctl::Jail {
             name: format!("Bivio.TeX.{}", path_key(req.project)),
-            // Tectonic reads its optional settings (%APPDATA%\TectonicProject\Tectonic) on every
-            // run; it may see that %APPDATA% exists, and read that one folder if there is one.
-            readable: std::iter::once(mirror.clone()).chain(tectonic_config_folder().filter(|p| p.is_dir())).collect(),
+            readable: std::iter::once(mirror.clone()).chain(extra_readable.iter().cloned()).collect(),
+            // Windows' known-folder lookup checks %APPDATA% exists (see Jail::visible).
             visible: std::env::var_os("APPDATA").map(PathBuf::from).into_iter().collect(),
-            // The cache, as on macOS: Tectonic writes formats and downloaded packages there.
-            writable: vec![req.output.to_path_buf(), self.cache.clone()],
+            writable: std::iter::once(req.output.to_path_buf()).chain(extra_writable.iter().cloned()).collect(),
             executables: runs.iter().map(|(p, _)| p.clone()).collect(),
             network: req.allow_downloads,
         });
         let cpu_limit = req.timeout.as_secs() + PROCESSOR_TIME_MARGIN;
         let mut status_ok = false;
         let mut timed_out = false;
-        for (program, args) in runs {
+        for (index, (program, args)) in runs.into_iter().enumerate() {
+            if rerun_engine && index >= 2 && !asks_for_rerun(&req.output.join(format!("{stem}.log"))) {
+                break;
+            }
             if self.cancel.is_requested() {
                 let _ = fs::remove_dir_all(&temporary);
                 return Ok(BuildResult::finish(false, None, "Compilation cancelled before the compiler started.".into(), start, true, None));
@@ -526,6 +574,12 @@ impl BuildFolders {
             }
         }
     }
+}
+
+/// LaTeX's request for another run, in its transcript.
+fn asks_for_rerun(transcript: &Path) -> bool {
+    let text = fs::read(transcript).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    text.contains("Rerun to get") || text.contains("Label(s) may have changed") || text.contains("Please rerun LaTeX") || text.contains("rerunfilecheck Warning")
 }
 
 /// Tectonic's per-user settings folder on Windows.

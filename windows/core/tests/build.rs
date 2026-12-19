@@ -114,37 +114,36 @@ fn project_paths_stay_inside() {
 fn the_sandbox_stops_a_document_reading_or_writing_outside() {
     let tmp = tempfile::tempdir().unwrap();
     let c = compiler(tmp.path());
-    if !c.engine_available(Engine::Builtin) {
-        eprintln!("skipping: no built-in compiler");
-        return;
+    for engine in engines(&c) {
+        let root = tmp.path().join(format!("attack-{}", engine.id()));
+        let outside = tmp.path().join(format!("outside-{}", engine.id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.tex"), "WBSECRETTEXT").unwrap();
+        let stolen = outside.join("written.txt");
+        let slashed = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+        let hidden = slashed(&outside).replace('/', "^^2f");
+        let doc = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\nRead: \\InputIfFileExists{{{hidden}^^2fsecret.tex}}{{}}{{NOREAD}}\n\\immediate\\csname openout\\endcsname5={}\n\\immediate\\write5{{WBWRITTEN}}\n\\immediate\\closeout5\nDone.\n\\end{{document}}\n",
+            slashed(&stolen)
+        );
+        fs::write(root.join("main.tex"), doc).unwrap();
+        let leaked = |r: &BuildResult| {
+            r.log.contains("WBSECRETTEXT") || r.pdf.as_ref().and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).contains("WBSECRETTEXT")).unwrap_or(false)
+        };
+
+        let jailed = build(&c, &root, engine, false);
+        // The build itself ran (the sandbox didn't just stop the compiler from starting).
+        assert!(jailed.log.contains("Done") || jailed.log.contains("main.tex"), "{engine:?}: the sandboxed build didn't run:\n{}", jailed.log);
+        assert!(!leaked(&jailed), "{engine:?}: a sandboxed document read a file outside its project:\n{}", jailed.log);
+        assert!(!stolen.exists(), "{engine:?}: a sandboxed document wrote outside its output folder:\n{}", jailed.log);
+
+        // Without the sandbox, for comparison: shows what the engine alone would have allowed.
+        let free = Compiler { sandbox: false, ..compiler(tmp.path()) };
+        let open = build(&free, &root, engine, false);
+        eprintln!("{engine:?} without the sandbox: read the secret: {}, wrote outside: {}", leaked(&open), stolen.exists());
+        let _ = fs::remove_file(&stolen);
     }
-    let root = tmp.path().join("attack");
-    let outside = tmp.path().join("outside");
-    fs::create_dir_all(&root).unwrap();
-    fs::create_dir_all(&outside).unwrap();
-    fs::write(outside.join("secret.tex"), "WBSECRETTEXT").unwrap();
-    let stolen = outside.join("written.txt");
-    let slashed = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
-    let hidden = slashed(&outside).replace('/', "^^2f");
-    let doc = format!(
-        "\\documentclass{{article}}\n\\begin{{document}}\nRead: \\InputIfFileExists{{{hidden}^^2fsecret.tex}}{{}}{{NOREAD}}\n\\immediate\\csname openout\\endcsname5={}\n\\immediate\\write5{{WBWRITTEN}}\n\\immediate\\closeout5\nDone.\n\\end{{document}}\n",
-        slashed(&stolen)
-    );
-    fs::write(root.join("main.tex"), doc).unwrap();
-
-    let jailed = build(&c, &root, Engine::Builtin, false);
-    let pdf_text = jailed.pdf.as_ref().and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    assert!(!jailed.log.contains("WBSECRETTEXT") && !pdf_text.contains("WBSECRETTEXT"), "a sandboxed document read a file outside its project:\n{}", jailed.log);
-    assert!(!stolen.exists(), "a sandboxed document wrote outside its output folder:\n{}", jailed.log);
-
-    // Without the sandbox, for comparison: shows whether Tectonic alone would have stopped it.
-    let free = Compiler { sandbox: false, ..compiler(tmp.path()) };
-    let open = build(&free, &root, Engine::Builtin, false);
-    eprintln!(
-        "without the sandbox: read the secret: {}, wrote outside: {}",
-        open.log.contains("WBSECRETTEXT") || open.pdf.as_ref().and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).contains("WBSECRETTEXT")).unwrap_or(false),
-        stolen.exists()
-    );
 }
 
 /// Offline, as the app builds by default: the copy of the project and the warm cache are enough.

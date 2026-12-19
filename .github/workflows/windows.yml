@@ -96,3 +96,41 @@ jobs:
           path: windows/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
+
+  engines:
+    name: TeX Live and MiKTeX in the sandbox (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [texlive, miktex]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Reuse TeX Live
+        if: matrix.distribution == 'texlive'
+        uses: actions/cache@v4
+        with:
+          path: D:\texlive
+          key: texlive-basic-${{ hashFiles('windows/scripts/install-texlive-ci.ps1') }}
+      - name: TeX Live
+        if: matrix.distribution == 'texlive'
+        shell: pwsh
+        run: ./windows/scripts/install-texlive-ci.ps1
+      - name: MiKTeX
+        if: matrix.distribution == 'miktex'
+        shell: pwsh
+        run: |
+          choco install miktex --no-progress -y
+          $bin = "C:\Program Files\MiKTeX\miktex\bin\x64"
+          & "$bin\initexmf.exe" --admin --set-config-value "[MPM]AutoInstall=1"
+          & "$bin\mpm.exe" --admin --install=geometry --install=amsfonts
+          & "$bin\initexmf.exe" --admin --update-fndb
+          & "$bin\pdflatex.exe" --version | Select-Object -First 1
+          "BIVIO_TEXLIVE_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Core tests with ${{ matrix.distribution }}
+        working-directory: windows/core
+        run: cargo test --no-fail-fast --test build -- --nocapture
