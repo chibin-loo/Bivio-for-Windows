@@ -18,7 +18,7 @@ interface Issue { file: string; line: number; message: string; severity: "error"
 interface Reason { title: string; hint: string; file: string; line: number; moreErrors: number }
 interface Build {
   success: boolean; log: string; seconds: number; issues: Issue[]; cancelled: boolean;
-  reason: Reason | null; summary: string; suggestion: string; generation: number; needsDownload: boolean;
+  reason: Reason | null; summary: string; suggestion: string; generation: number; needsDownload: boolean; needsSandboxAccess: boolean;
 }
 
 const SAVE_DELAY = 400; // Sources/Tuning.swift: Editing.autosaveDelay
@@ -521,6 +521,7 @@ function showStrip(b: Build) {
     line.classList.add("hidden");
   }
   $("strip-download").classList.toggle("hidden", !b.needsDownload);
+  $("strip-allow").classList.toggle("hidden", !b.needsSandboxAccess);
   strip.classList.remove("hidden");
 }
 
@@ -645,6 +646,16 @@ function wire() {
   $("btn-log-close").onclick = () => toggleLog(false);
   $("strip-details").onclick = () => toggleLog(true);
   $("strip-download").onclick = () => compile(true);
+  $("strip-allow").onclick = async () => {
+    status("Waiting for Windows to approve…", "busy");
+    try {
+      await invoke("allow_sandbox_access");
+      compile();
+    } catch (e) {
+      status("Not allowed", "bad");
+      showError(e);
+    }
+  };
   $("btn-new-file").onclick = () => newEntry(false);
   const filesHead = $("files").previousElementSibling as HTMLElement;
   filesHead.ondragover = (e) => { e.preventDefault(); filesHead.classList.add("drop"); };

@@ -61,6 +61,9 @@ pub fn for_build(success: bool, cancelled: bool, failure: Option<Failure>, log: 
         }
         _ => {}
     }
+    if log.contains("Can't get long name for") {
+        return Some(r("TeX Live needs a one-time permission to run in Bivio's sandbox", "Click Allow. Windows asks for administrator approval once, then TeX Live builds work."));
+    }
     if log.contains("running with elevated privileges") {
         return Some(r("MiKTeX won't run with administrator rights", "Start Bivio normally, not as administrator, or choose XeLaTeX (built-in) as the compiler."));
     }

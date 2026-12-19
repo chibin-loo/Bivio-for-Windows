@@ -174,8 +174,19 @@ fn texlive_engine_starts_in_the_jail() {
     let args = vec!["--version".to_string()];
     let env = procctl::clean_environment(&[]);
     let mut child = procctl::spawn(&Spec { program: &pdflatex, args: &args, cwd: tmp.path(), env: &env, log: &file, jail: Some(&jail), cpu_seconds: 60, memory_bytes: 1 << 30 }).expect("spawn");
-    let code = child.wait().unwrap();
+    let mut code = child.wait().unwrap();
     drop(file);
-    eprintln!("jailed: exit {} output: {}", procctl::describe_exit(code), fs::read_to_string(&log).unwrap_or_default());
+    let mut output = fs::read_to_string(&log).unwrap_or_default();
+    eprintln!("jailed: exit {} output: {}", procctl::describe_exit(code), output);
+    if output.contains("Can't get long name for") {
+        // The app's one-time step (CI runs with administrator rights, so Windows doesn't ask).
+        procctl::allow_app_containers_to_read(&tl.root()).expect("the permission step");
+        let file = File::create(&log).unwrap();
+        let mut child = procctl::spawn(&Spec { program: &pdflatex, args: &args, cwd: tmp.path(), env: &env, log: &file, jail: Some(&jail), cpu_seconds: 60, memory_bytes: 1 << 30 }).expect("spawn");
+        code = child.wait().unwrap();
+        drop(file);
+        output = fs::read_to_string(&log).unwrap_or_default();
+        eprintln!("after allowing: exit {} output: {}", procctl::describe_exit(code), output);
+    }
     assert_eq!(code, 0, "pdflatex --version failed in the jail");
 }

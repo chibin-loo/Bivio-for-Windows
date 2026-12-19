@@ -1,0 +1,93 @@
+# Bivio for Windows
+
+A Windows port of Bivio: the same workflow as the macOS app (source on the left, the PDF on
+the right, a plain-English strip when a build fails), built with [Tauri](https://tauri.app)
+around a Rust core that is ported from the Swift sources. It also builds and runs on Linux,
+which is how most of it is tested day to day.
+
+## Getting it
+
+Every push to this branch builds an installer on a Windows machine in GitHub Actions
+(**Actions → Windows app → the newest green run → Artifacts → Bivio-Windows-installer**).
+The installer is not code-signed yet, so Windows SmartScreen asks first: **More info → Run
+anyway**. It installs for the current user only, with no administrator rights.
+
+## What's here
+
+| Folder | What it is |
+| --- | --- |
+| `core/` | The platform-neutral Rust library: projects, compiling, the failure explanations, SyncTeX, symbols and the process sandbox. Ported from `Sources/*.swift`; its tests run on Linux and Windows. |
+| `src-tauri/` | The app: Tauri commands over `core`, and the assistant bridge (`bridge.rs`). |
+| `src/` | The interface (TypeScript): CodeMirror editor, pdf.js preview, sidebar, symbols panel, assistant tools (`agent.ts`). |
+| `scripts/` | `prepare-windows.ps1` (Tectonic and its package cache), CI helpers, the icon. |
+
+### Ported from the macOS app
+
+- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, and an outline. Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Edits made by other programs are picked up.
+- **Compiling:** with the bundled Tectonic (XeLaTeX, offline from a package cache that ships with the app), or with TeX Live or MiKTeX. It has the same time limit and Stop as the Mac app, a fresh folder for each build, and the last good PDF stays on screen when a build fails.
+- **The failure strip:** every rule of `BuildReasons.swift`, with a link to the line.
+- **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
+- **Files:** a sidebar with the main-document star; New File and New Folder; Rename, Duplicate, Delete (to the Recycle Bin); drag to move. Projects keep `.bivio/project.json`, so a project opens the same on both systems.
+- **Symbols:** search the catalog or draw a symbol. Detexify's recognizer, ported from `SymbolLibrary.swift`, runs on the same catalog and handwriting data. Insert it, and add its package to the preamble.
+- **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
+- **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, and a sample report.
+
+### Not ported yet
+
+- The package browser and installer (`Package*.swift`). With the built-in compiler, a document that needs a package the cache lacks shows **Download and recompile** instead.
+- Settings: fonts, colors, line spacing, shortcuts, page badge.
+- `get_settings`, `set_settings`, the shortcut tools, `search_packages`, `get_package`, `get_pdf_text`, `get_file_info`, `execute_latex_command` and `open_external`. The bridge answers these with `UNSUPPORTED`.
+- Code signing, auto-update, and a single running copy.
+
+## The build sandbox on Windows
+
+TeX is a programming language: a document, or a package it loads, can try to read any file the
+user can (an SSH key, into the PDF) or write anywhere (a startup folder). `Sandbox.swift` explains
+this for macOS. The test `the_sandbox_stops_a_document_reading_or_writing_outside` shows it is
+real on Windows too: without a sandbox, Tectonic reads a secret file through `^^2f` escapes.
+
+On Windows every build runs in an **AppContainer**, Windows' own app sandbox (`core/src/procctl.rs`):
+
+- It reads a copy of the project that Bivio keeps in its own folder and syncs before each build. The user's own files never get new permissions.
+- It writes only that build's output folder, the package cache (built-in compiler) and a private TeX cache for the project (TeX Live, MiKTeX).
+- It reaches the network only for a build after a click on **Download**.
+- Each project has its own container, so one project's build can't read another's.
+- The build runs in a Job Object: Stop, the time limit and quitting end everything it started. It also has processor and memory limits, and no clipboard or window access.
+
+The tests in `core/tests/jail.rs` check this with plain Windows programs (`cmd`, `curl`); `core/tests/build.rs` repeats the macOS attack for each engine.
+
+**TeX Live and MiKTeX in the sandbox.** MiKTeX installed in Program Files is readable by app containers by default; in the sandbox MiKTeX keeps its per-user settings in a private folder. MiKTeX refuses to run with administrator rights at all, so don't start Bivio as administrator. TeX Live's path library has to list the folders above its installation, starting at the drive root, and Windows doesn't let app containers do that by default. See `windows.yml` (*Let sandboxed builds read TeX Live*) for the access that makes it work; the app will offer that as a one-time step that needs administrator rights.
+
+## SyncTeX
+
+The macOS app runs the reference C parser inside its sandbox, because a `.synctex` file is written by a build that a document can shape. `core/src/synctex.rs` is a parser in safe Rust instead, so it needs no sandbox. On the sample report it agrees with the reference `synctex` tool on 90 of 103 inverse searches exactly (99 within two lines). Forward searches land on the reference box for at least 90% of lines; the boxes are merged differently. `core/tests/synctex.rs` keeps those numbers from regressing.
+
+## Assistants (MCP)
+
+The app listens on `\\.\pipe\bivio-agent-<user name>`. Remote clients are refused, nothing else can take the name first, and app containers (such as the build sandbox) can't open it. On Linux it listens on a private Unix socket. `MCP/server.mjs` finds it by default. The window carries out each request on the live editor, so unsaved text and conflicts behave as on macOS. `MCP/tests/windows-smoke.mjs` drives the installed app through the server in CI.
+
+To build the server without the macOS app, copy `windows/mcp-tuning.json` to `MCP/tuning.json` (on a Mac, `scripts/build.sh` writes it from `Tuning.swift`).
+
+## Building
+
+You need Rust (stable), Node 22, and on Windows the WebView2 runtime (already on Windows 10 and 11) and the MSVC build tools.
+
+```powershell
+cd windows
+pwsh scripts/prepare-windows.ps1   # Tectonic 0.17.0 (checksum-checked) and its package cache
+npm ci
+npx tauri build                     # target/release/bundle/nsis/*-setup.exe
+```
+
+On Linux (for development), install the WebKitGTK 4.1 development packages and TeX Live, then run
+`npx tauri dev`. Without Tectonic the built-in engine is unavailable and pdfLaTeX is the default.
+
+### Tests
+
+- `cargo test -p bivio-core` (from `windows/`): failure explanations, compiling (TeX Live / Tectonic if present), projects, SyncTeX against the reference tool, symbols against the held-out handwriting, and on Windows the sandbox.
+- **The app's self-test:** `BIVIO_OPEN=<project> BIVIO_SELFTEST=<report.json>` opens the project and checks the whole window. It covers the PDF, SyncTeX both ways, symbols, files, and the failure strip, then writes a report and quits. CI runs it in the installed app.
+- `node MCP/tests/windows-smoke.mjs --project <folder>` with the app running: the assistant tools.
+
+## Licenses
+
+As for the macOS app: Bivio is MIT; the symbol catalog and previews are MIT and the handwriting data is ODbL (`Vendor/Symbols/UPSTREAM.md`); Tectonic is MIT.

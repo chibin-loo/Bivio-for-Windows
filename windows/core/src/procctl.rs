@@ -570,3 +570,65 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::command_line;
+
+/// Lets every app container read `tree` (inherited by everything in it) and see the names in each
+/// folder above it, as Windows does for Program Files. TeX Live's path library has to list the
+/// folders down to its installation, starting at the drive root, which app containers can't by
+/// default. Runs icacls with administrator rights, so Windows asks the user to approve it.
+#[cfg(windows)]
+pub fn allow_app_containers_to_read(tree: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    // PowerShell, given as -EncodedCommand, so no path can change the command.
+    let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "''"));
+    let mut script = String::from("$ErrorActionPreference = 'Stop'\n");
+    script += &format!("icacls {} /grant '*S-1-15-2-1:(OI)(CI)(RX)' /C /Q | Out-Null\nif ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n", quote(tree));
+    for folder in tree.ancestors().skip(1) {
+        script += &format!("icacls {} /grant '*S-1-15-2-1:(RX)' /Q | Out-Null\nif ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n", quote(folder));
+    }
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let parameters = format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {}", base64(&utf16));
+    let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, file, params) = (wide("runas"), wide("powershell.exe"), wide(&parameters));
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = 0;
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            if GetLastError() == ERROR_CANCELLED {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Windows didn't get approval, so nothing was changed."));
+            }
+            return Err(io::Error::last_os_error());
+        }
+        if info.hProcess.is_null() {
+            return Err(io::Error::other("The permission step didn't start."));
+        }
+        WaitForSingleObject(info.hProcess, 0xFFFF_FFFF);
+        let mut code = 1u32;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        if code != 0 {
+            return Err(io::Error::other(format!("Changing the permissions failed (icacls exit code {code}).")));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}

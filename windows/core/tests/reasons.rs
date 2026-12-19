@@ -69,3 +69,9 @@ fn miktex_as_administrator() {
     let r = reasons::for_build(false, false, Some(Failure::Compiler), "pdflatex: security risk: running with elevated privileges\n", &[]).unwrap();
     assert_eq!(r.title, "MiKTeX won't run with administrator rights");
 }
+
+#[test]
+fn texlive_needs_sandbox_access() {
+    let r = reasons::for_build(false, false, Some(Failure::Compiler), "(null): fatal: Can't get long name for C:\\texlive.\n", &[]).unwrap();
+    assert!(r.title.contains("one-time permission"));
+}

@@ -83,6 +83,8 @@ jobs:
           if (-not (Test-Path $report)) { throw "The app wrote no self-test report (exited: $($app.HasExited))" }
           Copy-Item $report selftest\
           Get-Content $report | Out-Host
+          # The app quits a few seconds after its report; the next step needs its pipe free.
+          $app.WaitForExit(30000) | Out-Null
           if (-not (Get-Content $report | ConvertFrom-Json).ok) { throw "The self-test failed" }
       - name: Assistant tools through the MCP server
         shell: pwsh
@@ -154,20 +156,15 @@ jobs:
           & "$bin\initexmf.exe" --admin --update-fndb
           & "$bin\pdflatex.exe" --version | Select-Object -First 1
           "BIVIO_TEXLIVE_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # What the app's one-time "Allow" step does, with the administrator rights CI already has:
-      # app containers may read TeX Live and see the names of the folders above it.
-      - name: Let sandboxed builds read TeX Live
-        if: matrix.distribution == 'texlive'
-        shell: pwsh
-        run: |
-          icacls D:\texlive /grant "*S-1-15-2-1:(OI)(CI)(RX)" /T /C /Q | Out-Null
-          icacls D:\ /grant "*S-1-15-2-1:(RX)" | Out-Host
       - name: Core tests with ${{ matrix.distribution }}
         if: matrix.distribution == 'texlive'
         working-directory: windows/core
         run: |
           cargo build --example knownfolder
-          cargo test --no-fail-fast --test build --test jail -- --nocapture
+          # The jail tests first: they run the app's one-time "Allow" step for TeX Live, which the
+          # build tests then rely on.
+          cargo test --test jail -- --nocapture --test-threads=1
+          cargo test --test build -- --nocapture
       # MiKTeX won't run with administrator rights: the tests run as a standard account.
       - name: Core tests with MiKTeX, as a standard user
         if: matrix.distribution == 'miktex'

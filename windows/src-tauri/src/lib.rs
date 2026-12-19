@@ -64,6 +64,8 @@ struct BuildOutcome {
     generation: u64,
     /// The built-in compiler needs files it doesn't have: offer Download.
     needs_download: bool,
+    /// TeX Live can't start in the sandbox until app containers may read it: offer Allow.
+    needs_sandbox_access: bool,
 }
 
 type Res<T> = Result<T, String>;
@@ -292,7 +294,8 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
         folders.keep_only(previous.as_deref());
     }
     let needs_download = engine == Engine::Builtin && !allow_downloads && !result.success && !result.cancelled && missing_files(&result, &compiler);
-    Ok(BuildOutcome { result, generation, needs_download })
+    let needs_sandbox_access = cfg!(windows) && engine != Engine::Builtin && result.log.contains("Can't get long name for");
+    Ok(BuildOutcome { result, generation, needs_download, needs_sandbox_access })
 }
 
 /// Did the built-in compiler stop because a file isn't in its cache?
@@ -381,6 +384,25 @@ async fn recognize_symbol(strokes: Vec<Vec<bivio_core::symbols::InkPoint>>) -> R
     tauri::async_runtime::spawn_blocking(move || Ok(symbol_library()?.recognize(&strokes, 60).into_iter().map(|m| m.index).collect()))
         .await
         .map_err(e)?
+}
+
+/// The one-time step that lets Bivio's sandbox run TeX Live (Windows asks for approval).
+#[tauri::command]
+async fn allow_sandbox_access() -> Res<()> {
+    let texlive = TexLive::find().ok_or("TeX Live wasn't found.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            procctl::allow_app_containers_to_read(&texlive.root()).map_err(e)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = texlive;
+            Err::<(), String>("Only needed on Windows.".into())
+        }
+    })
+    .await
+    .map_err(e)?
 }
 
 /// SHA-256 of text, hex: agents check edits against it (as on macOS).
@@ -562,6 +584,7 @@ pub fn run() {
             sync_inverse,
             recognize_symbol,
             sha256_hex,
+            allow_sandbox_access,
             build_pdf_path,
             bridge::agent_reply,
             bridge::agent_address,

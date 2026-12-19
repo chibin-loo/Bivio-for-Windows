@@ -543,6 +543,20 @@ impl Compiler {
         } else {
             Some(Failure::InvalidPdf)
         };
+        // MiKTeX says what went wrong in its own log; in the sandbox that is in the project's
+        // private MiKTeX folder. Its end goes in the build log, for Details.
+        if !ok && req.engine != Engine::Builtin && self.texlive.as_ref().map(|t| t.is_miktex()).unwrap_or(false) {
+            let logs = self.texlive_data.join(path_key(req.project)).join("miktex").join("data").join("miktex").join("log");
+            if let Some(newest) = fs::read_dir(&logs).into_iter().flatten().flatten().max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok()) {
+                if let Ok(text) = fs::read(newest.path()) {
+                    let text = String::from_utf8_lossy(&text);
+                    let tail: Vec<&str> = text.lines().rev().take(40).collect();
+                    log += &format!("\n──────── MiKTeX log ({}) ────────\n", newest.file_name().to_string_lossy());
+                    log += &tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+                    log += "\n";
+                }
+            }
+        }
         if failure == Some(Failure::MissingPdf) {
             log += "\nThe compiler finished without producing a PDF.\n";
         }
