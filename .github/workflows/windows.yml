@@ -50,7 +50,8 @@ jobs:
           $env:BIVIO_TECTONIC = (Resolve-Path ..\src-tauri\binaries\tectonic-x86_64-pc-windows-msvc.exe).Path
           $env:BIVIO_TECTONIC_CACHE = "$env:RUNNER_TEMP\testcache"
           cargo build --example knownfolder
-          cargo test --no-fail-fast -- --nocapture
+          cargo test --no-fail-fast -- --nocapture 2>&1 | Tee-Object core-tests.txt
+          if ($LASTEXITCODE -ne 0) { ../scripts/report-failure.ps1 "Core tests" core-tests.txt; exit 1 }
       - name: Install interface packages
         working-directory: windows
         run: npm ci
@@ -85,7 +86,7 @@ jobs:
           Get-Content $report | Out-Host
           # The app quits a few seconds after its report; the next step needs its pipe free.
           $app.WaitForExit(30000) | Out-Null
-          if (-not (Get-Content $report | ConvertFrom-Json).ok) { throw "The self-test failed" }
+          if (-not (Get-Content $report | ConvertFrom-Json).ok) { ./windows/scripts/report-failure.ps1 "Self-test" $report; throw "The self-test failed" }
       - name: Assistant tools through the MCP server
         shell: pwsh
         run: |
@@ -98,7 +99,10 @@ jobs:
           Copy-Item -Recurse "Examples\Sample Report" $sample
           $env:BIVIO_OPEN = $sample
           $app = Start-Process $exe.FullName -PassThru
-          try { node MCP/tests/windows-smoke.mjs --project $sample; if ($LASTEXITCODE -ne 0) { throw "The assistant smoke test failed" } }
+          try {
+            node MCP/tests/windows-smoke.mjs --project $sample 2>&1 | Tee-Object smoke.txt
+            if ($LASTEXITCODE -ne 0) { ./windows/scripts/report-failure.ps1 "Assistant tools" smoke.txt; throw "The assistant smoke test failed" }
+          }
           finally { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue; $app.WaitForExit(15000) | Out-Null }
       - name: One app at a time
         shell: pwsh
@@ -120,6 +124,41 @@ jobs:
           path: windows/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
+
+  updates:
+    name: Updating from one version to the next (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - name: Reuse Tectonic and its package cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            windows/texcache
+            windows/src-tauri/binaries
+          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
+      - name: Tectonic and its package cache
+        shell: pwsh
+        run: ./windows/scripts/prepare-windows.ps1
+      - name: Install interface packages
+        working-directory: windows
+        run: npm ci
+      - name: Update 0.0.1 to 0.0.2, and refuse a mislabelled installer
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File windows/scripts/test-update.ps1 2>&1 | Tee-Object update.txt
+          if ($LASTEXITCODE -ne 0) { ./windows/scripts/report-failure.ps1 "Update" update.txt; exit 1 }
 
   engines:
     name: TeX Live and MiKTeX in the sandbox (Windows)

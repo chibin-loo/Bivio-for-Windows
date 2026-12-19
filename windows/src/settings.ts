@@ -70,11 +70,14 @@ export function applyAppearance(a: Appearance) {
 }
 dark.addEventListener("change", () => applyAppearance(current));
 
+/** The Updates section: what Settings shows and does about new versions. */
+export interface UpdateSettings { version: string; enabled: boolean; automatic: boolean; setAutomatic(on: boolean): Promise<void>; check(): Promise<string> }
+
 export type SettingsPane = "editor" | "compilation" | "shortcuts";
 let closeOpen: (() => void) | null = null;
 
 /** The Settings dialog, scrolled to a section. Changes apply as they're made, and are saved. */
-export function openSettings(a: Appearance, engines: { id: string; title: string; available: boolean }[], onChange: (a: Appearance) => void, pane: SettingsPane = "editor") {
+export function openSettings(a: Appearance, engines: { id: string; title: string; available: boolean }[], onChange: (a: Appearance) => void, pane: SettingsPane = "editor", updates?: UpdateSettings) {
   closeOpen?.();
   const overlay = document.createElement("div");
   overlay.id = "settings-dialog";
@@ -101,6 +104,9 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
     <p class="settings-note">Click a shortcut to change it.</p>
     <div id="shortcut-list"></div>
     <div class="shortcut-foot"><span id="shortcut-message" role="status"></span><button id="shortcut-reset">Restore default shortcuts</button></div>
+    ${updates ? `<h3>Updates</h3>
+    ${updates.enabled ? `<div class="settings-row"><label for="set-updates">New versions</label><label class="check"><input type="checkbox" id="set-updates" /> Check when Bivio starts</label></div>` : ""}
+    <div class="shortcut-foot"><span id="update-message" role="status"></span>${updates.enabled ? `<button id="update-check">Check now</button>` : ""}</div>` : ""}
     <div class="settings-actions"><button class="primary" id="set-done">Done</button></div>`;
   document.body.append(overlay);
   const $ = <T extends HTMLElement>(id: string) => card.querySelector(`#${id}`) as T;
@@ -121,7 +127,22 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
     defaultEngine: $<HTMLSelectElement>("set-engine").value || null,
     showPageNumber: $<HTMLInputElement>("set-page").checked,
   });
-  card.querySelectorAll("select, input").forEach((c) => c.addEventListener("change", () => { a = read(); onChange(a); }));
+  if (updates) {
+    const said = $("update-message");
+    said.textContent = updates.enabled ? `This is Bivio ${updates.version}.` : `This is Bivio ${updates.version}. This build doesn't update itself.`;
+    if (updates.enabled) {
+      const automatic = $<HTMLInputElement>("set-updates"), now = $<HTMLButtonElement>("update-check");
+      automatic.checked = updates.automatic;
+      automatic.onchange = () => updates.setAutomatic(automatic.checked).catch((e) => { said.textContent = `That couldn't be saved: ${e}`; });
+      now.onclick = async () => {
+        now.disabled = true;
+        said.textContent = "Checking…";
+        said.textContent = await updates.check().catch(String);
+        now.disabled = false;
+      };
+    }
+  }
+  card.querySelectorAll("select, input:not(#set-updates)").forEach((c) => c.addEventListener("change", () => { a = read(); onChange(a); }));
   const message = $("shortcut-message");
   const stopShortcuts = shortcutList($("shortcut-list"), message);
   $<HTMLButtonElement>("shortcut-reset").onclick = () => resetShortcuts().then(() => { message.textContent = ""; }, (e) => { message.textContent = `The shortcuts couldn't be saved: ${e}`; });

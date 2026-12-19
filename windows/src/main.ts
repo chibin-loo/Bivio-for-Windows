@@ -10,6 +10,7 @@ import { PdfView } from "./pdf";
 import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
 import { startAgent } from "./agent";
+import { Updates } from "./updates";
 import { type CatalogEntry, type InstallResult, type MissingPackage, PackagePanel } from "./packages";
 import { binding, commandFor, display, onShortcutsChanged, resetShortcuts, setShortcut, SHORTCUTS, type Binding } from "./shortcuts";
 import { applyAppearance, loadAppearance, openSettings, saveAppearance, normalize, availableFonts, SCHEMES, LINE_SPACINGS, FONT_SIZES, DEFAULTS, type Appearance, type SettingsPane } from "./settings";
@@ -117,6 +118,14 @@ async function addToPreamble(lines: string[]) {
   }
   status(`Added ${missing.join(", ")}`, "ok");
 }
+
+const updates = new Updates($<HTMLButtonElement>("btn-update"), {
+  status: (text, kind) => status(text, kind),
+  settle: async () => {
+    while (building || installing) await new Promise((r) => setTimeout(r, 50));
+    return flush();
+  },
+});
 
 function status(text: string, kind: "" | "busy" | "ok" | "bad" = "") {
   const el = $("status");
@@ -975,6 +984,22 @@ function wire() {
 }
 
 /** BIVIO_SELFTEST: checks the window end to end (used by CI on Windows), writes a report, quits. */
+/** The update test (CI): finds the next version, types an edit, and updates without the question. */
+async function updateTest(out: string) {
+  const finish = (report: object) => invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
+  for (let i = 0; i < 240 && !(current && lastBuild?.success && !building); i++) await new Promise((r) => setTimeout(r, 250));
+  try {
+    const said = await updates.check();
+    if (!said.includes("available")) return await finish({ ok: false, said });
+    editor.insert("% typed just before updating\n");
+    await updates.install();
+    // Only a failure gets here: the app quits when the installer starts.
+    await finish({ ok: false, said, status: $("status").textContent });
+  } catch (e) {
+    await finish({ ok: false, error: String(e) });
+  }
+}
+
 async function selfTest(out: string) {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const until = async (cond: () => boolean, ms: number) => {
@@ -1073,7 +1098,7 @@ async function selfTest(out: string) {
 }
 
 async function showSettings(pane?: SettingsPane) {
-  openSettings(appearance, await invoke<EngineInfo[]>("engines"), (a) => setAppearance(a), pane);
+  openSettings(appearance, await invoke<EngineInfo[]>("engines"), (a) => setAppearance(a), pane, updates);
 }
 
 /** Settings for assistants: the macOS fields, guarded by a hash of their current values. */
@@ -1186,7 +1211,8 @@ async function start() {
   wire();
   wireAgent();
   const selftest = await invoke<string | null>("selftest_path");
-  if (selftest) setTimeout(() => selfTest(selftest), 0);
+  if (selftest) setTimeout(() => (selftest.endsWith("update-test.json") ? updateTest(selftest) : selfTest(selftest)), 0);
+  updates.start(await invoke<Record<string, unknown>>("app_settings")).catch(() => {});
   const startup = await invoke<string | null>("startup_path");
   const target = startup ?? prefs.last;
   if (target) {

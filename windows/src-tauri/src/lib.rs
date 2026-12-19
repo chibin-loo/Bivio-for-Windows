@@ -2,6 +2,7 @@
 //! the app's state (the open project, the last good build) and the platform folders.
 
 mod bridge;
+mod updates;
 
 use bivio_core::installer::{self, Inventory, Ledger, MissingPackage};
 use bivio_core::synctex::{Hit, ProjectSync, SyncTex};
@@ -804,6 +805,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let resources = app.path().resource_dir().unwrap_or_default();
             let data = app.path().app_local_data_dir()?;
@@ -844,6 +846,7 @@ pub fn run() {
             }
             let startup_path = std::env::args().skip(1).find(|a| !a.starts_with('-')).or_else(|| std::env::var("BIVIO_OPEN").ok());
             app.manage(bridge::Pending::default());
+            app.manage(updates::Found::default());
             bridge::start(app.handle().clone());
             app.manage(AppState {
                 project: Mutex::new(None),
@@ -905,6 +908,10 @@ pub fn run() {
             app_settings,
             save_app_settings,
             build_pdf_path,
+            updates::app_version,
+            updates::check_for_update,
+            updates::download_update,
+            updates::install_update,
             bridge::agent_reply,
             bridge::agent_address,
         ])

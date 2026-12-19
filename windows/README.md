@@ -37,7 +37,7 @@ anyway**. It installs for the current user only, with no administrator rights.
 ### Not ported yet
 
 - Typeset previews of the maths in package descriptions (`PackageDescription.swift`).
-- Code signing and auto-update.
+- Code signing.
 
 ## The build sandbox on Windows
 
@@ -60,6 +60,22 @@ The tests in `core/tests/jail.rs` check this with plain Windows programs (`cmd`,
 **TeX Live in the sandbox.** TeX Live's path library has to list the folders above its installation, starting at the drive root, and Windows doesn't let app containers do that by default. The first TeX Live build says so and offers **Allow**. Allow lets app containers read TeX Live and see the names of the folders above it, as Windows already allows for Program Files. It needs administrator approval once (`procctl::allow_app_containers_to_read`). CI checks that TeX Live builds, and the attack test, pass after it.
 
 **MiKTeX** can't run in an app container yet: it finds no usable temporary folder and can't write its registry settings there. Its log, which a failed build now shows in Details, says so. So Bivio doesn't run MiKTeX unsandboxed unless the user chooses to. The strip offers the built-in compiler, TeX Live, or **Run without sandbox…**, which explains the risk and asks first; the choice is kept in `settings.json`. MiKTeX also refuses to run with administrator rights at all, so don't start Bivio as administrator.
+
+## Updates
+
+Bivio looks for a new version when it starts and once a day (**Settings → Updates** turns that off) and shows **Update to …** in the toolbar. The check asks GitHub for one small file and sends nothing about you or your documents. Nothing is downloaded until you click; then Bivio downloads the installer, checks its signature, saves your work, installs it and opens again on the same project.
+
+An update is accepted only if it was signed with the release key, for the version it claims to be, so a changed download or an old installer relabelled as new is refused. `scripts/test-update.ps1` does a real update in CI with a throwaway key, and checks the refusal. Builds from **Actions** have no key and don't update themselves.
+
+### Releasing
+
+Once, on your own computer, in `windows/` after `npm ci`:
+
+1. `npx tauri signer generate -w "$HOME\.tauri\bivio.key"`, and choose a password. Keep a backup of the file and the password: without them, copies already installed can never be updated. Never commit or share the `.key` file.
+2. Put the contents of `bivio.key.pub` in `src-tauri/tauri.conf.json`, as `plugins.updater.pubkey`, and commit that.
+3. On GitHub, **Settings → Secrets and variables → Actions**, add `TAURI_SIGNING_PRIVATE_KEY` (the contents of `bivio.key`) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+For each version: write what is new in `RELEASE_NOTES.md`, push, wait for **Windows app** to pass, then `git tag windows-v0.2.0` and `git push origin windows-v0.2.0`. The **Windows release** workflow builds, signs and publishes it.
 
 ## Installing packages
 
