@@ -189,6 +189,66 @@ impl Project {
         }
     }
 
+    /// Renames or moves a file or folder inside the project. The main document follows it.
+    pub fn rename_entry(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let a = self.resolve(from)?;
+        let b = self.resolve(to)?;
+        if !a.exists() {
+            return Err(err(io::ErrorKind::NotFound, "That file is no longer there."));
+        }
+        if a == self.root || b == self.root {
+            return Err(err(io::ErrorKind::InvalidInput, "The project folder itself can't be renamed here."));
+        }
+        // A change of letter case only is a rename of the same file on Windows and macOS.
+        let same = a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
+        if b.exists() && !same {
+            return Err(err(io::ErrorKind::AlreadyExists, "Something with that name is already there."));
+        }
+        if b.starts_with(&a) && !same {
+            return Err(err(io::ErrorKind::InvalidInput, "A folder can't go inside itself."));
+        }
+        if let Some(parent) = b.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&a, &b)?;
+        if let Some(main) = self.main.clone() {
+            if let Ok(rest) = main.strip_prefix(&a) {
+                self.main = Some(if rest.as_os_str().is_empty() { b.clone() } else { b.join(rest) });
+                self.save_manifest()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies a file beside itself as "name copy.ext" ("name copy 2.ext", …). Returns the copy.
+    pub fn duplicate(&self, rel: &str) -> io::Result<String> {
+        let a = self.resolve(rel)?;
+        if !a.is_file() {
+            return Err(err(io::ErrorKind::InvalidInput, "Only files can be duplicated."));
+        }
+        let stem = a.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = a.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let parent = a.parent().unwrap_or(&self.root);
+        let mut n = 1;
+        let copy = loop {
+            let name = if n == 1 { format!("{stem} copy{ext}") } else { format!("{stem} copy {n}{ext}") };
+            let c = parent.join(name);
+            if !c.exists() {
+                break c;
+            }
+            n += 1;
+        };
+        fs::copy(&a, &copy)?;
+        Ok(self.relative(&copy))
+    }
+
+    /// After a file or folder was removed: forget the main document if it was in it.
+    pub fn forget(&mut self, removed: &Path) {
+        if self.main.as_ref().map(|m| m.starts_with(removed)).unwrap_or(false) {
+            self.main = None;
+        }
+    }
+
     pub fn set_main(&mut self, rel: &str) -> io::Result<()> {
         let path = self.resolve(rel)?;
         if !is_tex(&path) || !path.is_file() {
@@ -305,4 +365,41 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             fs::write(path, bytes).map_err(|_| e)
         }
     }
+}
+
+/// Moves a file or folder to the Recycle Bin, where the user can restore it.
+#[cfg(windows)]
+pub fn move_to_trash(path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+    // A list of paths, each ended by a zero, the list by another.
+    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    from.extend([0, 0]);
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+    let result = unsafe { SHFileOperationW(&mut op) };
+    if result != 0 || op.fAnyOperationsAborted != 0 {
+        return Err(err(io::ErrorKind::Other, format!("It couldn't be moved to the Recycle Bin (error {result:#x}).")));
+    }
+    Ok(())
+}
+
+/// Moves a file or folder to the user's Trash (the freedesktop.org one; macOS has its own app).
+#[cfg(not(windows))]
+pub fn move_to_trash(path: &Path) -> io::Result<()> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or_else(|| err(io::ErrorKind::NotFound, "No home folder."))?;
+    let trash = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).unwrap_or(home.join(".local/share")).join("Trash");
+    fs::create_dir_all(trash.join("files"))?;
+    fs::create_dir_all(trash.join("info"))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut dest = name.clone();
+    let mut n = 2;
+    while trash.join("files").join(&dest).exists() || trash.join("info").join(format!("{dest}.trashinfo")).exists() {
+        dest = format!("{name}.{n}");
+        n += 1;
+    }
+    fs::write(trash.join("info").join(format!("{dest}.trashinfo")), format!("[Trash Info]\nPath={}\n", path.display()))?;
+    fs::rename(path, trash.join("files").join(&dest))
 }

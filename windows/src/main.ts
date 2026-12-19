@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open as openDialog, save as saveDialog, message } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog, message, ask } from "@tauri-apps/plugin-dialog";
 import { SourceEditor } from "./editor";
 import { PdfView } from "./pdf";
 import { outline, INSERTS } from "./latex";
@@ -145,6 +145,19 @@ function renderFiles() {
     if (!f.isDir && !TEXT_FILES.test(name) && !/\.pdf$/i.test(name)) li.classList.add("dim");
     li.onclick = () => fileClicked(f);
     li.oncontextmenu = (ev) => fileMenu(ev, f);
+    // Drag a file or folder onto a folder (or onto Files, for the top) to move it.
+    li.draggable = true;
+    li.ondragstart = (e) => { e.dataTransfer?.setData("text/x-bivio-path", f.path); };
+    if (f.isDir) {
+      li.ondragover = (e) => { e.preventDefault(); li.classList.add("drop"); };
+      li.ondragleave = () => li.classList.remove("drop");
+      li.ondrop = (e) => {
+        e.preventDefault();
+        li.classList.remove("drop");
+        const from = e.dataTransfer?.getData("text/x-bivio-path");
+        if (from && from !== f.path && !f.path.startsWith(from + "/")) moveEntry(from, `${f.path}/${from.split("/").pop()}`);
+      };
+    }
     list.append(li);
   }
 }
@@ -174,6 +187,9 @@ function fileMenu(ev: MouseEvent, f: FileEntry) {
       } catch (e) { showError(e); }
     }]);
   }
+  items.push(["Rename…", () => renameEntry(f)]);
+  if (!f.isDir) items.push(["Duplicate", () => duplicateEntry(f)]);
+  items.push(["Delete…", () => deleteEntry(f)]);
   items.push(["Show in Explorer", () => invoke("reveal", { path: f.path }).catch(showError)]);
   contextMenu(ev.clientX, ev.clientY, items);
 }
@@ -189,6 +205,85 @@ function contextMenu(x: number, y: number, items: [string, () => void][]) {
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
   menu.classList.remove("hidden");
+}
+
+/** Where an open path ends up after a rename or move of `from` to `to` (or unchanged). */
+function moved(path: string | null, from: string, to: string) {
+  if (!path) return path;
+  if (path === from) return to;
+  if (path.startsWith(from + "/")) return to + path.slice(from.length);
+  return path;
+}
+
+async function moveEntry(from: string, to: string) {
+  if (from === to) return;
+  await flush();
+  try {
+    project = await invoke<ProjectInfo>("rename_entry", { from, to });
+    current = moved(current, from, to);
+    viewing = moved(viewing, from, to);
+    if (current) $("editor-file").textContent = current;
+    renderFiles();
+  } catch (e) { showError(e); }
+}
+
+/** Rename: type the new name in place of the old one; Return renames, Escape cancels. */
+function renameEntry(f: FileEntry) {
+  const li = $("files").querySelector(`li[data-path="${CSS.escape(f.path)}"]`) as HTMLElement | null;
+  const label = li?.querySelector(".fname") as HTMLElement | null;
+  if (!li || !label) return;
+  const name = f.path.split("/").pop()!;
+  const input = document.createElement("input");
+  input.className = "new-entry";
+  input.value = name;
+  label.replaceWith(input);
+  input.focus();
+  const dot = name.lastIndexOf(".");
+  input.setSelectionRange(0, f.isDir || dot <= 0 ? name.length : dot);
+  let done = false;
+  const finish = async (apply: boolean) => {
+    if (done) return;
+    done = true;
+    const next = input.value.trim();
+    if (!apply || !next || next === name || /[\\/]/.test(next)) return renderFiles();
+    const parent = f.path.split("/").slice(0, -1).join("/");
+    await moveEntry(f.path, parent ? `${parent}/${next}` : next);
+  };
+  input.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
+  };
+  input.onclick = (e) => e.stopPropagation();
+  input.onblur = () => finish(true);
+}
+
+async function duplicateEntry(f: FileEntry) {
+  try {
+    const copy = await invoke<string>("duplicate_entry", { path: f.path });
+    await refreshFiles();
+    if (TEXT_FILES.test(copy)) await openFile(copy);
+  } catch (e) { showError(e); }
+}
+
+async function deleteEntry(f: FileEntry) {
+  const name = f.path.split("/").pop();
+  const what = f.isDir ? `the folder "${name}" and everything in it` : `"${name}"`;
+  if (!(await ask(`Move ${what} to the Recycle Bin? You can restore it from there.`, { title: "Delete", kind: "warning", okLabel: "Move to Recycle Bin", cancelLabel: "Cancel" }))) return;
+  await flush();
+  try {
+    project = await invoke<ProjectInfo>("trash_entry", { path: f.path });
+    if (current && moved(current, f.path, "\u0000") !== current) {
+      current = null;
+      editor.load("", hooks);
+      $("editor-file").textContent = "";
+      const next = project.main ?? project.files.find((x) => x.path.endsWith(".tex"))?.path;
+      if (next) await openFile(next);
+    }
+    if (viewing && moved(viewing, f.path, "\u0000") !== viewing) backToDocument();
+    renderFiles();
+    if (!project.main) status("The main document was deleted. Right-click a .tex file and choose Set as Main Document.");
+  } catch (e) { showError(e); }
 }
 
 /** New File / New Folder: type the name in the sidebar, Return creates, Escape cancels. */
@@ -503,6 +598,15 @@ function wire() {
   $("strip-details").onclick = () => toggleLog(true);
   $("strip-download").onclick = () => compile(true);
   $("btn-new-file").onclick = () => newEntry(false);
+  const filesHead = $("files").previousElementSibling as HTMLElement;
+  filesHead.ondragover = (e) => { e.preventDefault(); filesHead.classList.add("drop"); };
+  filesHead.ondragleave = () => filesHead.classList.remove("drop");
+  filesHead.ondrop = (e) => {
+    e.preventDefault();
+    filesHead.classList.remove("drop");
+    const from = e.dataTransfer?.getData("text/x-bivio-path");
+    if (from && from.includes("/")) moveEntry(from, from.split("/").pop()!);
+  };
   $("btn-new-folder").onclick = () => newEntry(true);
   $("btn-back-pdf").onclick = backToDocument;
   $("btn-zoom-in").onclick = () => pdf.zoomBy(1.2);
@@ -590,6 +694,17 @@ async function selfTest(out: string) {
     report.syncInverseLine = editor.cursorLine;
   }
   report.syncOk = report.syncForward === true && Math.abs(Number(report.syncInverseLine) - headingLine) <= 1;
+  // Files: rename, duplicate, and delete to the Recycle Bin.
+  try {
+    await moveEntry("README.txt", "NOTES.txt");
+    const copy = await invoke<string>("duplicate_entry", { path: "NOTES.txt" });
+    project = await invoke<ProjectInfo>("trash_entry", { path: copy });
+    const names = project.files.map((f) => f.path);
+    report.filesOk = names.includes("NOTES.txt") && !names.includes("README.txt") && !names.includes(copy);
+  } catch (e) {
+    report.filesOk = false;
+    report.filesError = String(e);
+  }
   // A mistake after \begin{document}: the strip must explain it and keep the last good PDF.
   const at = editor.text.indexOf("\\begin{document}");
   editor.view.dispatch({ changes: { from: at + "\\begin{document}".length, insert: "\n$\\mathbbx{R}$\n" } });
@@ -597,7 +712,7 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.syncOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.syncOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 

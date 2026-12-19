@@ -171,6 +171,33 @@ fn create_entry(state: State<AppState>, path: String, folder: bool) -> Res<Proje
 }
 
 #[tauri::command]
+fn rename_entry(state: State<AppState>, from: String, to: String) -> Res<ProjectInfo> {
+    with_project(&state, |p| {
+        p.rename_entry(&from, &to)?;
+        Ok(info(p))
+    })
+}
+
+#[tauri::command]
+fn duplicate_entry(state: State<AppState>, path: String) -> Res<String> {
+    with_project(&state, |p| p.duplicate(&path))
+}
+
+/// Moves a file or folder to the Recycle Bin (the Trash elsewhere), so it can be put back.
+#[tauri::command]
+fn trash_entry(state: State<AppState>, path: String) -> Res<ProjectInfo> {
+    with_project(&state, |p| {
+        let target = p.resolve(&path)?;
+        if target == p.root {
+            return Err(std::io::Error::other("The project folder itself can't be deleted here."));
+        }
+        bivio_core::project::move_to_trash(&target)?;
+        p.forget(&target);
+        Ok(info(p))
+    })
+}
+
+#[tauri::command]
 fn set_main(state: State<AppState>, path: String) -> Res<ProjectInfo> {
     with_project(&state, |p| {
         p.set_main(&path)?;
@@ -479,6 +506,9 @@ pub fn run() {
             file_stamp,
             create_entry,
             set_main,
+            rename_entry,
+            duplicate_entry,
+            trash_entry,
             set_engine,
             engines,
             compile,

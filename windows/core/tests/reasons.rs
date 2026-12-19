@@ -63,3 +63,9 @@ fn timeouts_and_missing_texlive() {
     assert_eq!(r.title, "TeX Live isn't installed");
     assert!(reasons::for_build(true, false, None, "", &[]).is_none());
 }
+
+#[test]
+fn miktex_as_administrator() {
+    let r = reasons::for_build(false, false, Some(Failure::Compiler), "pdflatex: security risk: running with elevated privileges\n", &[]).unwrap();
+    assert_eq!(r.title, "MiKTeX won't run with administrator rights");
+}

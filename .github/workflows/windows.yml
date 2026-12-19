@@ -112,14 +112,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Reuse TeX Live
         if: matrix.distribution == 'texlive'
-        uses: actions/cache@v4
+        id: tlcache
+        uses: actions/cache/restore@v4
         with:
           path: D:\texlive
           key: texlive-basic-${{ hashFiles('windows/scripts/install-texlive-ci.ps1') }}
       - name: TeX Live
         if: matrix.distribution == 'texlive'
+        id: tlinstall
         shell: pwsh
         run: ./windows/scripts/install-texlive-ci.ps1
+      # Saved even when the tests below fail, so the next run doesn't install it again.
+      - name: Keep TeX Live
+        if: matrix.distribution == 'texlive' && steps.tlinstall.outcome == 'success' && steps.tlcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: D:\texlive
+          key: texlive-basic-${{ hashFiles('windows/scripts/install-texlive-ci.ps1') }}
       - name: MiKTeX
         if: matrix.distribution == 'miktex'
         shell: pwsh
@@ -132,7 +141,16 @@ jobs:
           & "$bin\pdflatex.exe" --version | Select-Object -First 1
           "BIVIO_TEXLIVE_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Core tests with ${{ matrix.distribution }}
+        if: matrix.distribution == 'texlive'
         working-directory: windows/core
         run: |
           cargo build --example knownfolder
           cargo test --no-fail-fast --test build --test jail -- --nocapture
+      # MiKTeX won't run with administrator rights: the tests run as a standard account.
+      - name: Core tests with MiKTeX, as a standard user
+        if: matrix.distribution == 'miktex'
+        working-directory: windows/core
+        shell: pwsh
+        run: |
+          $exe = (cargo test --no-run --test build --message-format=json | ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq "build" }).executable
+          ../scripts/run-as-standard-user.ps1 -Program $exe -Arguments "--nocapture --test-threads=1" -Environment @{ BIVIO_TEXLIVE_BIN = $env:BIVIO_TEXLIVE_BIN }

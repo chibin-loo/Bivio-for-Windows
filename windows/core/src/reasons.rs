@@ -61,6 +61,9 @@ pub fn for_build(success: bool, cancelled: bool, failure: Option<Failure>, log: 
         }
         _ => {}
     }
+    if log.contains("running with elevated privileges") {
+        return Some(r("MiKTeX won't run with administrator rights", "Start Bivio normally, not as administrator, or choose XeLaTeX (built-in) as the compiler."));
+    }
     let errors: Vec<&Issue> = issues.iter().filter(|i| i.severity == Severity::Error).collect();
     let located: Vec<&&Issue> = errors.iter().filter(|i| i.line > 0 && !i.file.is_empty()).collect();
     let first: Option<&Issue> = located.first().map(|i| **i).or_else(|| errors.iter().copied().find(|i| !is_wrapper_noise(&i.message)));
