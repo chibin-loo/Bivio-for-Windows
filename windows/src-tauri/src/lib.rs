@@ -1,0 +1,413 @@
+//! The commands the interface calls. Everything about TeX lives in bivio-core; this file holds
+//! the app's state (the open project, the last good build) and the platform folders.
+
+use bivio_core::{compiler, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use tauri::ipc::Response;
+use tauri::{Manager, State};
+
+struct AppState {
+    project: Mutex<Option<Project>>,
+    compiler: Compiler,
+    builds_root: PathBuf,
+    /// The output folder of the current project's last successful build.
+    last_good: Mutex<Option<PathBuf>>,
+    /// One build at a time.
+    building: Mutex<()>,
+    generation: AtomicU64,
+    /// False while the bundled package cache is being copied into place on first launch.
+    cache_ready: Arc<(Mutex<bool>, Condvar)>,
+    resources: PathBuf,
+    /// A file or folder passed on the command line (Open With, double-click on a .tex).
+    startup_path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectInfo {
+    root: String,
+    name: String,
+    main: Option<String>,
+    engine: Engine,
+    files: Vec<FileEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineInfo {
+    id: Engine,
+    title: &'static str,
+    available: bool,
+    place: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextFile {
+    text: String,
+    stamp: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildOutcome {
+    #[serde(flatten)]
+    result: compiler::BuildResult,
+    generation: u64,
+    /// The built-in compiler needs files it doesn't have: offer Download.
+    needs_download: bool,
+}
+
+type Res<T> = Result<T, String>;
+
+fn e<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+fn info(p: &Project) -> ProjectInfo {
+    ProjectInfo {
+        root: p.root.to_string_lossy().into_owned(),
+        name: p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        main: p.main.as_ref().map(|m| p.relative(m)),
+        engine: p.engine,
+        files: p.list(),
+    }
+}
+
+fn default_engine(c: &Compiler) -> Engine {
+    if c.engine_available(Engine::Builtin) {
+        return Engine::Builtin;
+    }
+    [Engine::Pdflatex, Engine::Xelatex, Engine::Lualatex].into_iter().find(|e| c.engine_available(*e)).unwrap_or(Engine::Builtin)
+}
+
+fn install(state: &AppState, p: Project) -> ProjectInfo {
+    BuildFolders::new(&state.builds_root, &p.root).keep_only(None);
+    *state.last_good.lock().unwrap() = None;
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    let i = info(&p);
+    *state.project.lock().unwrap() = Some(p);
+    i
+}
+
+fn with_project<T>(state: &AppState, f: impl FnOnce(&mut Project) -> std::io::Result<T>) -> Res<T> {
+    let mut guard = state.project.lock().unwrap();
+    let p = guard.as_mut().ok_or("No project is open.")?;
+    f(p).map_err(e)
+}
+
+#[tauri::command]
+fn startup_path(state: State<AppState>) -> Option<String> {
+    state.startup_path.clone()
+}
+
+#[tauri::command]
+fn open_project(state: State<AppState>, path: String) -> Res<ProjectInfo> {
+    let p = Project::open(Path::new(&path), default_engine(&state.compiler)).map_err(e)?;
+    Ok(install(&state, p))
+}
+
+#[tauri::command]
+fn create_project(state: State<AppState>, path: String) -> Res<ProjectInfo> {
+    let p = Project::create(Path::new(&path), default_engine(&state.compiler)).map_err(e)?;
+    Ok(install(&state, p))
+}
+
+/// An editable copy of the bundled sample report in Documents\Bivio Samples; the original is unchanged.
+#[tauri::command]
+fn open_sample(app: tauri::AppHandle, state: State<AppState>) -> Res<ProjectInfo> {
+    let source = state.resources.join("examples").join("Sample Report");
+    if !source.is_dir() {
+        return Err("The sample report isn't part of this installation.".into());
+    }
+    let docs = app.path().document_dir().map_err(e)?.join("Bivio Samples");
+    let mut dest = docs.join("Sample Report");
+    let mut n = 2;
+    while dest.exists() {
+        dest = docs.join(format!("Sample Report {n}"));
+        n += 1;
+    }
+    bivio_core::copy_tree(&source, &dest).map_err(e)?;
+    let p = Project::open(&dest, default_engine(&state.compiler)).map_err(e)?;
+    Ok(install(&state, p))
+}
+
+#[tauri::command]
+fn project_info(state: State<AppState>) -> Res<ProjectInfo> {
+    with_project(&state, |p| Ok(info(p)))
+}
+
+#[tauri::command]
+fn read_file(state: State<AppState>, path: String) -> Res<TextFile> {
+    with_project(&state, |p| {
+        let text = p.read_text(&path)?;
+        let stamp = bivio_core::project::stamp(&p.resolve(&path)?).unwrap_or(0);
+        Ok(TextFile { text, stamp })
+    })
+}
+
+#[tauri::command]
+fn write_file(state: State<AppState>, path: String, text: String) -> Res<u64> {
+    with_project(&state, |p| p.write_text(&path, &text))
+}
+
+#[tauri::command]
+fn file_stamp(state: State<AppState>, path: String) -> Res<Option<u64>> {
+    with_project(&state, |p| Ok(bivio_core::project::stamp(&p.resolve(&path)?)))
+}
+
+#[tauri::command]
+fn create_entry(state: State<AppState>, path: String, folder: bool) -> Res<ProjectInfo> {
+    with_project(&state, |p| {
+        p.create_entry(&path, folder)?;
+        Ok(info(p))
+    })
+}
+
+#[tauri::command]
+fn set_main(state: State<AppState>, path: String) -> Res<ProjectInfo> {
+    with_project(&state, |p| {
+        p.set_main(&path)?;
+        Ok(info(p))
+    })
+}
+
+#[tauri::command]
+fn set_engine(state: State<AppState>, engine: Engine) -> Res<ProjectInfo> {
+    with_project(&state, |p| {
+        p.engine = engine;
+        p.save_manifest()?;
+        Ok(info(p))
+    })
+}
+
+#[tauri::command]
+fn engines(state: State<AppState>) -> Vec<EngineInfo> {
+    // TeX Live may have been installed since launch: look again each time the menu opens.
+    let texlive = TexLive::find();
+    Engine::ALL
+        .into_iter()
+        .map(|id| EngineInfo {
+            id,
+            title: id.title(),
+            available: match id {
+                Engine::Builtin => state.compiler.engine_available(id),
+                _ => texlive.as_ref().map(|t| t.has(id)).unwrap_or(false),
+            },
+            place: if id == Engine::Builtin { None } else { texlive.as_ref().map(|t| t.place()) },
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn compile(app: tauri::AppHandle, allow_downloads: bool) -> Res<BuildOutcome> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        run_build(&state, allow_downloads)
+    })
+    .await
+    .map_err(e)?
+}
+
+fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
+    let (root, main, engine) = {
+        let guard = state.project.lock().unwrap();
+        let p = guard.as_ref().ok_or("No project is open.")?;
+        let main = p.main.clone().ok_or("Choose a main document first: right-click a .tex file and choose Set as Main Document.")?;
+        (p.root.clone(), main, p.engine)
+    };
+    // Wait for the first-launch copy of the package cache.
+    {
+        let (lock, cv) = &*state.cache_ready;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            ready = cv.wait(ready).unwrap();
+        }
+    }
+    let _one_at_a_time = state.building.lock().unwrap();
+    // A newer request wins: a build that queued behind this one supersedes it.
+    let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    state.compiler.cancel.reset();
+
+    // The current TeX Live installation, found again in case it changed.
+    let compiler = Compiler {
+        tectonic: state.compiler.tectonic.clone(),
+        cache: state.compiler.cache.clone(),
+        texlive: TexLive::find(),
+        texlive_data: state.compiler.texlive_data.clone(),
+        cancel: state.compiler.cancel.clone(),
+    };
+    let folders = BuildFolders::new(&state.builds_root, &root);
+    let previous = state.last_good.lock().unwrap().clone();
+    let output = folders.fresh().map_err(e)?;
+    let result = compiler.build(&BuildRequest {
+        main: &main,
+        project: &root,
+        output: &output,
+        engine,
+        allow_downloads,
+        timeout: compiler::TIMEOUT,
+        previous: previous.as_deref(),
+    });
+    if result.success {
+        *state.last_good.lock().unwrap() = Some(output.clone());
+        folders.keep_only(Some(&output));
+    } else {
+        folders.keep_only(previous.as_deref());
+    }
+    let needs_download = engine == Engine::Builtin && !allow_downloads && !result.success && !result.cancelled && missing_files(&result, &compiler);
+    Ok(BuildOutcome { result, generation, needs_download })
+}
+
+/// Did the built-in compiler stop because a file isn't in its cache?
+fn missing_files(r: &compiler::BuildResult, c: &Compiler) -> bool {
+    if c.cache_is_empty() {
+        return true;
+    }
+    let title = r.reason.as_ref().map(|r| r.title.as_str()).unwrap_or("");
+    let log = r.log.to_lowercase();
+    title.contains("isn't installed")
+        || ["only-cached", "only_cached", "not in the cache", "not available in the cache", "not cached", "unable to fetch", "cache miss"]
+            .iter()
+            .any(|s| log.contains(s))
+}
+
+#[tauri::command]
+fn cancel_build(state: State<AppState>) {
+    state.compiler.cancel.cancel();
+}
+
+#[tauri::command]
+fn pdf_bytes(state: State<AppState>) -> Res<Response> {
+    let main = state.project.lock().unwrap().as_ref().and_then(|p| p.main.clone()).ok_or("No document.")?;
+    let dir = state.last_good.lock().unwrap().clone().ok_or("No PDF yet.")?;
+    let pdf = dir.join(format!("{}.pdf", main.file_stem().unwrap().to_string_lossy()));
+    std::fs::read(pdf).map(Response::new).map_err(e)
+}
+
+/// A PDF from the project's files, for viewing in the preview pane.
+#[tauri::command]
+fn project_file_bytes(state: State<AppState>, path: String) -> Res<Response> {
+    with_project(&state, |p| std::fs::read(p.resolve(&path)?)).map(Response::new)
+}
+
+/// Copies the last good PDF beside the main document, with its name.
+#[tauri::command]
+fn export_pdf(state: State<AppState>) -> Res<String> {
+    let (main, root) = {
+        let g = state.project.lock().unwrap();
+        let p = g.as_ref().ok_or("No project is open.")?;
+        (p.main.clone().ok_or("No main document.")?, p.root.clone())
+    };
+    let dir = state.last_good.lock().unwrap().clone().ok_or("There is no successful build to export yet.")?;
+    let stem = main.file_stem().unwrap().to_string_lossy().into_owned();
+    let dest = main.parent().unwrap_or(&root).join(format!("{stem}.pdf"));
+    std::fs::copy(dir.join(format!("{stem}.pdf")), &dest).map_err(e)?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn reveal(state: State<AppState>, path: String) -> Res<()> {
+    let target = with_project(&state, |p| if path.is_empty() { Ok(p.root.clone()) } else { p.resolve(&path) })?;
+    tauri_plugin_opener::reveal_item_in_dir(target).map_err(e)
+}
+
+#[tauri::command]
+fn build_log_path(state: State<AppState>) -> Option<String> {
+    state.last_good.lock().unwrap().as_ref().map(|d| d.join("compiler-output.txt").to_string_lossy().into_owned())
+}
+
+/// The bundled Tectonic: beside the app (Tauri puts sidecars there), in the resources, named by
+/// BIVIO_TECTONIC, or on PATH (for development).
+fn find_tectonic(resources: &Path) -> Option<PathBuf> {
+    let name = compiler::exe("tectonic");
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = std::env::var_os("BIVIO_TECTONIC") {
+        candidates.push(PathBuf::from(p));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        candidates.push(dir.join(&name));
+    }
+    candidates.push(resources.join(&name));
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|d| d.join(&name)));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let resources = app.path().resource_dir().unwrap_or_default();
+            let data = app.path().app_local_data_dir()?;
+            let cache = data.join("TeXCache");
+            let ready = Arc::new((Mutex::new(true), Condvar::new()));
+            // First launch: copy the package cache that ships with the app, so ordinary documents
+            // compile offline from the start. Copied to a side folder, then renamed into place.
+            let seed = resources.join("TeXCache");
+            let empty = std::fs::read_dir(&cache).map(|mut d| d.next().is_none()).unwrap_or(true);
+            if seed.is_dir() && empty {
+                *ready.0.lock().unwrap() = false;
+                let ready = ready.clone();
+                let cache = cache.clone();
+                std::thread::spawn(move || {
+                    let staging = cache.with_extension("seeding");
+                    let _ = std::fs::remove_dir_all(&staging);
+                    if bivio_core::copy_tree(&seed, &staging).is_ok() {
+                        let _ = std::fs::remove_dir_all(&cache);
+                        let _ = std::fs::rename(&staging, &cache);
+                    }
+                    *ready.0.lock().unwrap() = true;
+                    ready.1.notify_all();
+                });
+            }
+            let startup_path = std::env::args().skip(1).find(|a| !a.starts_with('-')).or_else(|| std::env::var("BIVIO_OPEN").ok());
+            let compiler = Compiler {
+                tectonic: find_tectonic(&resources),
+                cache,
+                texlive: TexLive::find(),
+                texlive_data: data.join("TeXLive"),
+                cancel: CancelHandle::default(),
+            };
+            app.manage(AppState {
+                project: Mutex::new(None),
+                compiler,
+                builds_root: app.path().app_cache_dir()?.join("builds"),
+                last_good: Mutex::new(None),
+                building: Mutex::new(()),
+                generation: AtomicU64::new(0),
+                cache_ready: ready,
+                resources,
+                startup_path,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            startup_path,
+            open_project,
+            create_project,
+            open_sample,
+            project_info,
+            read_file,
+            write_file,
+            file_stamp,
+            create_entry,
+            set_main,
+            set_engine,
+            engines,
+            compile,
+            cancel_build,
+            pdf_bytes,
+            project_file_bytes,
+            export_pdf,
+            reveal,
+            build_log_path,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Bivio");
+}

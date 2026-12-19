@@ -1,0 +1,550 @@
+// Bivio's window: files and outline on the left, source in the middle, PDF on the right.
+// Edits save 0.4 s after you stop typing; with Auto on, each save compiles.
+
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open as openDialog, save as saveDialog, message } from "@tauri-apps/plugin-dialog";
+import { SourceEditor } from "./editor";
+import { PdfView } from "./pdf";
+import { outline, INSERTS } from "./latex";
+
+type Engine = "builtin" | "pdflatex" | "lualatex" | "xelatex";
+interface FileEntry { path: string; isDir: boolean; depth: number }
+interface ProjectInfo { root: string; name: string; main: string | null; engine: Engine; files: FileEntry[] }
+interface EngineInfo { id: Engine; title: string; available: boolean; place: string | null }
+interface Issue { file: string; line: number; message: string; severity: "error" | "warning" }
+interface Reason { title: string; hint: string; file: string; line: number; moreErrors: number }
+interface Build {
+  success: boolean; log: string; seconds: number; issues: Issue[]; cancelled: boolean;
+  reason: Reason | null; summary: string; suggestion: string; generation: number; needsDownload: boolean;
+}
+
+const SAVE_DELAY = 400; // Sources/Tuning.swift: Editing.autosaveDelay
+const WATCH_INTERVAL = 1500;
+const TEXT_FILES = /\.(tex|ltx|sty|cls|bib|bst|dtx|ins|txt|md|cfg|def|clo|bbx|cbx|lbx|tikz|csv|dat|json|yaml|yml|lua|py|r|m)$/i;
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const prefs = {
+  get auto() { return localStorage.getItem("auto") !== "false"; },
+  set auto(v: boolean) { localStorage.setItem("auto", String(v)); },
+  get last() { return localStorage.getItem("lastProject"); },
+  set last(v: string | null) { if (v) localStorage.setItem("lastProject", v); else localStorage.removeItem("lastProject"); },
+  get split() { return Number(localStorage.getItem("split")) || 0.5; },
+  set split(v: number) { localStorage.setItem("split", String(v)); },
+};
+
+let project: ProjectInfo | null = null;
+let current: string | null = null; // the file in the editor, relative
+let stamp = 0;
+let dirty = false;
+let saveTimer = 0;
+let building = false;
+let buildAgain = false;
+let lastBuild: Build | null = null;
+let viewing: string | null = null; // a PDF from Files shown instead of the document's
+let collapsed = new Set<string>();
+
+const hooks = { onChange: () => edited() };
+const editor = new SourceEditor($("editor"), hooks);
+const pdf = new PdfView($("pdf-scroll"), $("pdf-pages"), $("pdf-empty"));
+
+function status(text: string, kind: "" | "busy" | "ok" | "bad" = "") {
+  const el = $("status");
+  el.textContent = text;
+  el.className = kind;
+}
+
+function showError(e: unknown) {
+  const text = typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+  message(text, { title: "Bivio", kind: "error" });
+}
+
+// ── Projects ──────────────────────────────────────────────────────────────────────────────
+
+async function openPath(path: string, command = "open_project") {
+  await flush();
+  try {
+    show(await invoke<ProjectInfo>(command, { path }));
+  } catch (e) {
+    showError(e);
+  }
+}
+
+async function show(info: ProjectInfo) {
+  project = info;
+  prefs.last = info.root;
+  current = null;
+  viewing = null;
+  lastBuild = null;
+  collapsed = new Set();
+  pdf.clear();
+  hideStrip();
+  $("viewing-bar").classList.add("hidden");
+  $("welcome").classList.add("hidden");
+  getCurrentWindow().setTitle(`${info.name} — Bivio`);
+  renderFiles();
+  await fillEngines();
+  const first = info.main ?? info.files.find((f) => f.path.endsWith(".tex"))?.path;
+  if (first) await openFile(first);
+  if (info.main) compile();
+  else status("Right-click a .tex file and choose Set as Main Document.");
+}
+
+async function refreshFiles() {
+  if (!project) return;
+  try {
+    project = await invoke<ProjectInfo>("project_info");
+    renderFiles();
+  } catch { /* project closed */ }
+}
+
+async function chooseAndOpen() {
+  const folder = await openDialog({ directory: true, title: "Open Project Folder" });
+  if (typeof folder === "string") await openPath(folder);
+}
+
+async function chooseTexFile() {
+  const file = await openDialog({ title: "Open TeX File", filters: [{ name: "TeX document", extensions: ["tex"] }] });
+  if (typeof file === "string") await openPath(file);
+}
+
+async function newProject() {
+  const path = await saveDialog({ title: "New Project: name the project folder", defaultPath: "Untitled Project" });
+  if (typeof path === "string") await openPath(path, "create_project");
+}
+
+// ── Files sidebar ─────────────────────────────────────────────────────────────────────────
+
+function renderFiles() {
+  const list = $("files");
+  list.replaceChildren();
+  if (!project) return;
+  for (const f of project.files) {
+    if ([...collapsed].some((c) => f.path.startsWith(c + "/"))) continue;
+    const li = document.createElement("li");
+    li.role = "treeitem";
+    li.dataset.path = f.path;
+    li.style.paddingLeft = `${10 + f.depth * 14}px`;
+    const name = f.path.split("/").pop()!;
+    const icon = document.createElement("span");
+    icon.className = "ficon";
+    icon.textContent = f.isDir ? (collapsed.has(f.path) ? "▸" : "▾") : "";
+    const label = document.createElement("span");
+    label.className = "fname";
+    label.textContent = name;
+    li.append(icon, label);
+    if (f.path === project.main) {
+      const star = document.createElement("span");
+      star.className = "star";
+      star.textContent = "★";
+      star.title = "Main document";
+      li.append(star);
+    }
+    if (f.isDir) li.classList.add("dir");
+    if (f.path === current || f.path === viewing) li.classList.add("selected");
+    if (!f.isDir && !TEXT_FILES.test(name) && !/\.pdf$/i.test(name)) li.classList.add("dim");
+    li.onclick = () => fileClicked(f);
+    li.oncontextmenu = (ev) => fileMenu(ev, f);
+    list.append(li);
+  }
+}
+
+async function fileClicked(f: FileEntry) {
+  if (f.isDir) {
+    collapsed.has(f.path) ? collapsed.delete(f.path) : collapsed.add(f.path);
+    renderFiles();
+  } else if (/\.pdf$/i.test(f.path)) {
+    await viewProjectPdf(f.path);
+  } else if (TEXT_FILES.test(f.path)) {
+    await openFile(f.path);
+  } else {
+    invoke("reveal", { path: f.path }).catch(showError);
+  }
+}
+
+function fileMenu(ev: MouseEvent, f: FileEntry) {
+  ev.preventDefault();
+  const items: [string, () => void][] = [];
+  if (/\.tex$/i.test(f.path) && f.path !== project?.main) {
+    items.push(["Set as Main Document", async () => {
+      try {
+        project = await invoke<ProjectInfo>("set_main", { path: f.path });
+        renderFiles();
+        compile();
+      } catch (e) { showError(e); }
+    }]);
+  }
+  items.push(["Show in Explorer", () => invoke("reveal", { path: f.path }).catch(showError)]);
+  contextMenu(ev.clientX, ev.clientY, items);
+}
+
+function contextMenu(x: number, y: number, items: [string, () => void][]) {
+  const menu = $("context-menu");
+  menu.replaceChildren(...items.map(([title, act]) => {
+    const li = document.createElement("li");
+    li.textContent = title;
+    li.onclick = () => { menu.classList.add("hidden"); act(); };
+    return li;
+  }));
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  menu.classList.remove("hidden");
+}
+
+/** New File / New Folder: type the name in the sidebar, Return creates, Escape cancels. */
+function newEntry(folder: boolean) {
+  if (!project) return;
+  const selected = current ?? "";
+  const base = project.files.find((f) => f.path === selected)?.isDir ? selected : selected.split("/").slice(0, -1).join("/");
+  const li = document.createElement("li");
+  li.style.paddingLeft = "10px";
+  const input = document.createElement("input");
+  input.className = "new-entry";
+  input.placeholder = folder ? "Folder name" : "File name, such as chapter1.tex";
+  li.append(input);
+  $("files").prepend(li);
+  input.focus();
+  const done = async (create: boolean) => {
+    const name = input.value.trim();
+    li.remove();
+    if (!create || !name) return;
+    const path = base ? `${base}/${name}` : name;
+    try {
+      project = await invoke<ProjectInfo>("create_entry", { path, folder });
+      renderFiles();
+      if (!folder && TEXT_FILES.test(name)) await openFile(path);
+    } catch (e) { showError(e); }
+  };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") done(true);
+    if (e.key === "Escape") done(false);
+  };
+  input.onblur = () => done(false);
+}
+
+// ── Editing and saving ────────────────────────────────────────────────────────────────────
+
+async function openFile(path: string) {
+  await flush();
+  try {
+    const file = await invoke<{ text: string; stamp: number }>("read_file", { path });
+    current = path;
+    stamp = file.stamp;
+    dirty = false;
+    editor.load(file.text, hooks);
+    $("editor-file").textContent = path;
+    $("editor-state").textContent = "";
+    renderFiles();
+    renderOutline();
+  } catch (e) {
+    showError(e);
+  }
+}
+
+function edited() {
+  dirty = true;
+  $("editor-state").textContent = "Edited";
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(async () => {
+    await flush();
+    if (prefs.auto) compile();
+  }, SAVE_DELAY);
+  scheduleOutline();
+}
+
+/** Saves the editor's text if it changed. */
+async function flush() {
+  clearTimeout(saveTimer);
+  if (!dirty || !current) return;
+  const text = editor.text;
+  dirty = false;
+  try {
+    stamp = await invoke<number>("write_file", { path: current, text });
+    $("editor-state").textContent = "Saved";
+  } catch (e) {
+    dirty = true;
+    $("editor-state").textContent = "Not saved";
+    showError(e);
+  }
+}
+
+/** Notices a change made by another program (another editor, an assistant) and takes it in. */
+async function watch() {
+  if (!project || !current || dirty) return;
+  try {
+    const now = await invoke<number | null>("file_stamp", { path: current });
+    if (now !== null && now !== stamp) {
+      const file = await invoke<{ text: string; stamp: number }>("read_file", { path: current });
+      stamp = file.stamp;
+      if (file.text !== editor.text && !dirty) {
+        editor.reload(file.text);
+        renderOutline();
+        if (prefs.auto) compile();
+      }
+    }
+  } catch { /* the file went away; the next refresh shows it */ }
+}
+
+// ── Outline ───────────────────────────────────────────────────────────────────────────────
+
+let outlineTimer = 0;
+function scheduleOutline() {
+  clearTimeout(outlineTimer);
+  outlineTimer = window.setTimeout(renderOutline, 300);
+}
+
+function renderOutline() {
+  const list = $("outline");
+  list.replaceChildren(...outline(editor.text).map((item) => {
+    const li = document.createElement("li");
+    li.textContent = item.title;
+    li.style.paddingLeft = `${10 + item.level * 12}px`;
+    li.className = `lvl${item.level}`;
+    li.onclick = () => editor.goToLine(item.line);
+    return li;
+  }));
+}
+
+// ── Compiling ─────────────────────────────────────────────────────────────────────────────
+
+async function fillEngines() {
+  const select = $<HTMLSelectElement>("sel-engine");
+  const engines = await invoke<EngineInfo[]>("engines");
+  select.replaceChildren(...engines.map((e) => {
+    const o = document.createElement("option");
+    o.value = e.id;
+    o.textContent = e.available || e.id === "builtin" ? e.title : `${e.title} (not installed)`;
+    o.disabled = !e.available;
+    if (e.place && e.available) o.title = e.place;
+    return o;
+  }));
+  if (project) select.value = project.engine;
+}
+
+async function compile(allowDownloads = false) {
+  if (!project?.main) return;
+  if (building) {
+    // A newer build supersedes the running one.
+    buildAgain = true;
+    invoke("cancel_build");
+    return;
+  }
+  await flush();
+  building = true;
+  buildAgain = false;
+  $("btn-stop").classList.remove("hidden");
+  $("btn-compile").classList.add("hidden");
+  status(allowDownloads ? "Downloading and compiling…" : "Compiling…", "busy");
+  try {
+    const result = await invoke<Build>("compile", { allowDownloads });
+    lastBuild = result;
+    if (result.cancelled) {
+      status(buildAgain ? "Compiling…" : "Stopped", buildAgain ? "busy" : "");
+    } else if (result.success) {
+      status(`${result.summary.replace(/\.$/, "")} · ${result.seconds.toFixed(1)} s`, result.issues.some((i) => i.severity === "warning") ? "" : "ok");
+      hideStrip();
+      if (!viewing) await pdf.show(await invoke<ArrayBuffer>("pdf_bytes"));
+    } else {
+      status("Build failed", "bad");
+      showStrip(result);
+    }
+    if (!$("log-drawer").classList.contains("hidden")) renderLog();
+    if (allowDownloads && result.success) refreshFiles();
+  } catch (e) {
+    status("Build failed", "bad");
+    showError(e);
+  } finally {
+    building = false;
+    $("btn-stop").classList.add("hidden");
+    $("btn-compile").classList.remove("hidden");
+    if (buildAgain) compile();
+  }
+}
+
+function showStrip(b: Build) {
+  const strip = $("strip");
+  strip.querySelector(".strip-title")!.textContent = b.needsDownload && !b.reason?.title.includes("isn't installed")
+    ? "The built-in compiler needs LaTeX files it doesn't have yet"
+    : b.summary;
+  strip.querySelector(".strip-hint")!.textContent = b.needsDownload
+    ? "Click Download to fetch the files this document needs, then it compiles. Nothing is downloaded without your click."
+    : b.suggestion;
+  const line = $("strip-line");
+  if (b.reason && b.reason.line > 0) {
+    const more = b.reason.moreErrors > 0 ? ` (+${b.reason.moreErrors} more)` : "";
+    line.textContent = `${b.reason.file}:${b.reason.line}${more}`;
+    line.onclick = () => jumpTo(b.reason!.file, b.reason!.line);
+    line.classList.remove("hidden");
+  } else {
+    line.classList.add("hidden");
+  }
+  $("strip-download").classList.toggle("hidden", !b.needsDownload);
+  strip.classList.remove("hidden");
+}
+
+function hideStrip() {
+  $("strip").classList.add("hidden");
+}
+
+/** Opens a compiler location (relative to the main document's folder, or absolute). */
+async function jumpTo(file: string, line: number) {
+  if (!project) return;
+  let rel = file.replace(/\\/g, "/");
+  const root = project.root.replace(/\\/g, "/");
+  if (rel.toLowerCase().startsWith(root.toLowerCase() + "/")) rel = rel.slice(root.length + 1);
+  const mainDir = project.main?.split("/").slice(0, -1).join("/");
+  if (mainDir && !project.files.some((f) => f.path === rel)) rel = `${mainDir}/${rel}`;
+  if (!project.files.some((f) => f.path === rel)) rel = project.files.find((f) => f.path.endsWith("/" + file) || f.path === file)?.path ?? rel;
+  if (rel !== current) await openFile(rel);
+  editor.goToLine(line);
+}
+
+// ── PDFs ──────────────────────────────────────────────────────────────────────────────────
+
+async function viewProjectPdf(path: string) {
+  try {
+    viewing = path;
+    await pdf.show(await invoke<ArrayBuffer>("project_file_bytes", { path }));
+    $("viewing-name").textContent = path;
+    $("viewing-bar").classList.remove("hidden");
+    renderFiles();
+  } catch (e) { showError(e); }
+}
+
+async function backToDocument() {
+  viewing = null;
+  $("viewing-bar").classList.add("hidden");
+  renderFiles();
+  try { await pdf.show(await invoke<ArrayBuffer>("pdf_bytes")); } catch { pdf.clear(); }
+}
+
+async function exportPdf() {
+  if (!project) return;
+  await flush();
+  if (!lastBuild?.success || dirty) await compile();
+  if (!lastBuild?.success) return status("Export needs a successful build", "bad");
+  try {
+    const dest = await invoke<string>("export_pdf");
+    status(`Exported ${dest.split(/[\\/]/).pop()}`, "ok");
+    refreshFiles();
+  } catch (e) { showError(e); }
+}
+
+// ── Build log ─────────────────────────────────────────────────────────────────────────────
+
+function renderLog() {
+  const b = lastBuild;
+  $("log-summary").textContent = b ? `${b.summary} ${b.suggestion}`.trim() : "No build yet.";
+  $("log-issues").replaceChildren(...(b?.issues ?? []).filter((i) => i.severity === "error" || i.line > 0).slice(0, 200).map((i) => {
+    const li = document.createElement("li");
+    li.className = i.severity;
+    li.textContent = i.line > 0 ? `${i.file}:${i.line}  ${i.message}` : i.message;
+    if (i.line > 0) li.onclick = () => jumpTo(i.file, i.line);
+    return li;
+  }));
+  $("log-text").textContent = b?.log ?? "";
+}
+
+function toggleLog(show?: boolean) {
+  const drawer = $("log-drawer");
+  const visible = show ?? drawer.classList.contains("hidden");
+  drawer.classList.toggle("hidden", !visible);
+  if (visible) renderLog();
+}
+
+// ── Wiring ────────────────────────────────────────────────────────────────────────────────
+
+function wire() {
+  $("btn-open").onclick = (e) => contextMenu(e.clientX, e.clientY + 12, [["Project Folder…", chooseAndOpen], ["TeX File…", chooseTexFile]]);
+  $("btn-new").onclick = newProject;
+  $("btn-compile").onclick = () => compile();
+  $("btn-stop").onclick = () => { buildAgain = false; invoke("cancel_build"); };
+  const auto = $<HTMLInputElement>("chk-auto");
+  auto.checked = prefs.auto;
+  auto.onchange = () => { prefs.auto = auto.checked; };
+  const engine = $<HTMLSelectElement>("sel-engine");
+  engine.onfocus = () => fillEngines();
+  engine.onchange = async () => {
+    try {
+      project = await invoke<ProjectInfo>("set_engine", { engine: engine.value });
+      compile();
+    } catch (e) { showError(e); }
+  };
+  $("btn-export").onclick = exportPdf;
+  $("btn-log").onclick = () => toggleLog();
+  $("btn-log-close").onclick = () => toggleLog(false);
+  $("strip-details").onclick = () => toggleLog(true);
+  $("strip-download").onclick = () => compile(true);
+  $("btn-new-file").onclick = () => newEntry(false);
+  $("btn-new-folder").onclick = () => newEntry(true);
+  $("btn-back-pdf").onclick = backToDocument;
+  $("btn-zoom-in").onclick = () => pdf.zoomBy(1.2);
+  $("btn-zoom-out").onclick = () => pdf.zoomBy(1 / 1.2);
+  $("btn-zoom-fit").onclick = () => pdf.fit();
+  $("outline-head").onclick = () => $("outline-section").classList.toggle("collapsed");
+  $("w-open").onclick = chooseAndOpen;
+  $("w-new").onclick = newProject;
+  $("w-sample").onclick = () => invoke<ProjectInfo>("open_sample").then(show).catch(showError);
+
+  const insertMenu = $("insert-menu");
+  insertMenu.replaceChildren(...INSERTS.map((s) => {
+    const b = document.createElement("button");
+    b.textContent = s.title;
+    b.onclick = () => { insertMenu.classList.add("hidden"); editor.insert(s.text); };
+    return b;
+  }));
+  $("btn-insert").onclick = (e) => { e.stopPropagation(); insertMenu.classList.toggle("hidden"); };
+  document.addEventListener("click", (e) => {
+    if (!(e.target as HTMLElement).closest(".menu")) insertMenu.classList.add("hidden");
+    if (!(e.target as HTMLElement).closest("#context-menu") && !(e.target as HTMLElement).closest("#btn-open")) $("context-menu").classList.add("hidden");
+  });
+
+  // Ctrl on Windows and Linux, ⌘ on macOS.
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const actions: Record<string, () => void> = {
+      enter: () => compile(), s: () => flush(), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
+      "=": () => pdf.zoomBy(1.2), "+": () => pdf.zoomBy(1.2), "-": () => pdf.zoomBy(1 / 1.2), "0": () => pdf.fit(),
+    };
+    if (e.shiftKey && k === "o") { e.preventDefault(); chooseTexFile(); return; }
+    if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
+  });
+
+  // The divider between source and PDF.
+  const divider = $("divider");
+  const apply = (f: number) => $("workspace").style.setProperty("--editor-w", `calc((100% - 235px) * ${f.toFixed(3)})`);
+  apply(prefs.split);
+  divider.onpointerdown = (down) => {
+    divider.setPointerCapture(down.pointerId);
+    const area = $("workspace").getBoundingClientRect();
+    const side = $("sidebar").getBoundingClientRect().width;
+    divider.onpointermove = (m) => {
+      const f = Math.min(0.8, Math.max(0.2, (m.clientX - area.left - side) / (area.width - side)));
+      prefs.split = f;
+      apply(f);
+    };
+    divider.onpointerup = () => { divider.onpointermove = null; };
+  };
+
+  // Save before the window closes.
+  getCurrentWindow().onCloseRequested(async () => { await flush(); });
+  window.addEventListener("focus", () => { refreshFiles(); watch(); });
+  setInterval(watch, WATCH_INTERVAL);
+}
+
+async function start() {
+  wire();
+  const startup = await invoke<string | null>("startup_path");
+  const target = startup ?? prefs.last;
+  if (target) {
+    try {
+      return show(await invoke<ProjectInfo>("open_project", { path: target }));
+    } catch {
+      if (!startup) prefs.last = null;
+    }
+  }
+  $("welcome").classList.remove("hidden");
+}
+
+start();

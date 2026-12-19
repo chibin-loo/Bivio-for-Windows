@@ -1,0 +1,100 @@
+// The source editor: CodeMirror 6 with LaTeX highlighting, search (Ctrl+F), completion,
+// bracket matching and the system spell checker.
+
+import { EditorState, type Extension } from "@codemirror/state";
+import {
+  EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, highlightSpecialChars, rectangularSelection,
+} from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { StreamLanguage, bracketMatching, syntaxHighlighting, HighlightStyle, indentOnInput } from "@codemirror/language";
+import { stexMath } from "@codemirror/legacy-modes/mode/stex";
+import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, snippet } from "@codemirror/autocomplete";
+import { tags as t } from "@lezer/highlight";
+import { latexCompletions } from "./latex";
+
+const highlight = HighlightStyle.define([
+  { tag: t.keyword, color: "#1b5e4a" },
+  { tag: t.tagName, color: "#1b5e4a", fontWeight: "600" },
+  { tag: t.comment, color: "#8a8f87", fontStyle: "italic" },
+  { tag: [t.bracket, t.paren, t.brace], color: "#7a5c2e" },
+  { tag: t.atom, color: "#7a3e9d" },
+  { tag: t.number, color: "#a1562b" },
+  { tag: t.string, color: "#a1562b" },
+  { tag: t.variableName, color: "#2b5d9c" },
+  { tag: t.special(t.variableName), color: "#7a3e9d" },
+]);
+
+const theme = EditorView.theme({
+  "&": { height: "100%", fontSize: "14px" },
+  ".cm-scroller": { fontFamily: "'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace", lineHeight: "1.55" },
+  ".cm-content": { padding: "10px 0" },
+  ".cm-gutters": { background: "transparent", border: "none", color: "#a3a79f" },
+  ".cm-activeLine": { background: "rgba(20, 82, 63, 0.05)" },
+  ".cm-activeLineGutter": { background: "transparent", color: "#4b5049" },
+  ".cm-flash": { background: "rgba(255, 214, 102, 0.55)" },
+});
+
+export interface EditorHooks {
+  onChange: () => void;
+}
+
+export class SourceEditor {
+  readonly view: EditorView;
+  private suppress = false;
+
+  constructor(parent: HTMLElement, hooks: EditorHooks) {
+    this.view = new EditorView({ parent, state: EditorState.create({ doc: "", extensions: this.extensions(hooks) }) });
+  }
+
+  private extensions(hooks: EditorHooks): Extension[] {
+    return [
+      lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(), indentOnInput(),
+      bracketMatching(), closeBrackets(), autocompletion({ override: [latexCompletions], icons: false }), rectangularSelection(),
+      highlightActiveLine(), highlightSelectionMatches(),
+      StreamLanguage.define(stexMath), syntaxHighlighting(highlight), theme, EditorView.lineWrapping,
+      EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "off", autocapitalize: "off" }),
+      keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
+      EditorView.updateListener.of((u) => {
+        if (u.docChanged && !this.suppress) hooks.onChange();
+      }),
+    ];
+  }
+
+  get text() {
+    return this.view.state.doc.toString();
+  }
+
+  /** Replaces the whole text (a newly opened file): fresh undo history, cursor at the top. */
+  load(text: string, hooks: EditorHooks) {
+    this.suppress = true;
+    this.view.setState(EditorState.create({ doc: text, extensions: this.extensions(hooks) }));
+    this.suppress = false;
+  }
+
+  /** Takes in a change made by another program, keeping the cursor where it was when it can. */
+  reload(text: string) {
+    const head = Math.min(this.view.state.selection.main.head, text.length);
+    this.suppress = true;
+    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text }, selection: { anchor: head } });
+    this.suppress = false;
+  }
+
+  goToLine(line: number) {
+    const doc = this.view.state.doc;
+    const l = doc.line(Math.max(1, Math.min(line, doc.lines)));
+    this.view.dispatch({ selection: { anchor: l.from, head: l.to }, effects: EditorView.scrollIntoView(l.from, { y: "center" }) });
+    this.view.focus();
+  }
+
+  /** Inserts a snippet at the cursor ("${}" marks where the cursor ends up). */
+  insert(text: string) {
+    const { from, to } = this.view.state.selection.main;
+    snippet(text)(this.view, null, from, to);
+    this.view.focus();
+  }
+
+  focus() {
+    this.view.focus();
+  }
+}

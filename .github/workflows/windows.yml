@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  core-windows:
-    name: Core tests (Windows, built-in Tectonic)
+  windows:
+    name: Test and build installer (Windows)
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -26,6 +26,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
       - name: Tectonic and its package cache
         shell: pwsh
         run: ./windows/scripts/prepare-windows.ps1
@@ -38,3 +43,15 @@ jobs:
           $env:BIVIO_TECTONIC = (Resolve-Path ..\src-tauri\binaries\tectonic-x86_64-pc-windows-msvc.exe).Path
           $env:BIVIO_TECTONIC_CACHE = "$env:RUNNER_TEMP\testcache"
           cargo test -- --nocapture
+      - name: Install interface packages
+        working-directory: windows
+        run: npm ci
+      - name: Build the installer
+        working-directory: windows
+        run: npx tauri build
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: Bivio-Windows-installer
+          path: windows/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30

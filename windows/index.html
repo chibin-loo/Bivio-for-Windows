@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bivio</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="toolbar">
+        <div class="group">
+          <button id="btn-open" title="Open Project or TeX File (Ctrl+O)">Open…</button>
+          <button id="btn-new" title="New Project (Ctrl+N)">New…</button>
+        </div>
+        <div class="group">
+          <button id="btn-compile" class="primary" title="Compile (Ctrl+Enter)">Compile</button>
+          <button id="btn-stop" class="hidden" title="Stop Compilation">Stop</button>
+          <label class="check" title="Compile after each save"><input type="checkbox" id="chk-auto" /> Auto</label>
+          <select id="sel-engine" title="Compiler: the TeX engine this project builds with"></select>
+        </div>
+        <div class="group">
+          <div class="menu">
+            <button id="btn-insert" title="Insert common LaTeX structures">Insert ▾</button>
+            <div id="insert-menu" class="dropdown hidden"></div>
+          </div>
+          <button id="btn-export" title="Export PDF beside the main document (Ctrl+E)">Export PDF</button>
+          <button id="btn-log" title="Build log">Log</button>
+        </div>
+        <div class="spacer"></div>
+        <span id="status" aria-live="polite"></span>
+      </header>
+      <main id="workspace">
+        <aside id="sidebar">
+          <section>
+            <div class="section-head">
+              <span>Files</span>
+              <span class="actions">
+                <button id="btn-new-file" class="icon" title="New File">+</button>
+                <button id="btn-new-folder" class="icon" title="New Folder">▱</button>
+              </span>
+            </div>
+            <ul id="files" role="tree"></ul>
+          </section>
+          <section id="outline-section">
+            <div class="section-head" id="outline-head" role="button" tabindex="0"><span>Outline</span><span class="chev">▾</span></div>
+            <ul id="outline"></ul>
+          </section>
+        </aside>
+        <section id="editor-pane">
+          <div id="editor-head"><span id="editor-file"></span><span id="editor-state"></span></div>
+          <div id="editor"></div>
+        </section>
+        <div id="divider" title="Drag to resize"></div>
+        <section id="pdf-pane">
+          <div id="strip" class="hidden" role="alert">
+            <div class="strip-text">
+              <div class="strip-title"></div>
+              <div class="strip-hint"></div>
+            </div>
+            <div class="strip-actions">
+              <button id="strip-line" class="link hidden"></button>
+              <button id="strip-download" class="hidden">Download and recompile</button>
+              <button id="strip-details" class="link">Details</button>
+            </div>
+          </div>
+          <div id="viewing-bar" class="hidden"><span id="viewing-name"></span><button id="btn-back-pdf" class="link">Back to Document PDF</button></div>
+          <div id="pdf-scroll"><div id="pdf-pages"></div><div id="pdf-empty">The PDF appears here after the first successful build.</div></div>
+          <div id="pdf-zoom">
+            <button id="btn-zoom-out" class="icon" title="Zoom Out (Ctrl+-)">−</button>
+            <button id="btn-zoom-fit" title="Fit PDF to Window (Ctrl+0)">Fit</button>
+            <button id="btn-zoom-in" class="icon" title="Zoom In (Ctrl+=)">+</button>
+          </div>
+        </section>
+      </main>
+      <div id="welcome" class="hidden">
+        <div class="welcome-card">
+          <img src="/icon.png" alt="" width="72" height="72" />
+          <h1>Bivio</h1>
+          <p>Local LaTeX: your source, the compiler and the PDF, side by side.</p>
+          <div class="welcome-actions">
+            <button id="w-open" class="primary">Open Project or TeX File…</button>
+            <button id="w-new">New Project…</button>
+            <button id="w-sample">Open Sample Report</button>
+          </div>
+        </div>
+      </div>
+      <div id="log-drawer" class="hidden">
+        <div class="log-head"><strong>Build log</strong><span id="log-summary"></span><button id="btn-log-close" class="icon" title="Close">×</button></div>
+        <ul id="log-issues"></ul>
+        <pre id="log-text"></pre>
+      </div>
+      <ul id="context-menu" class="dropdown hidden"></ul>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
