@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-const SNAPSHOT: &str = "2026-12-02";
-
 struct Setup {
     tmp: tempfile::TempDir,
     inventory: Inventory,
@@ -157,6 +155,7 @@ fn refused_downloads_install_nothing() {
         ("wbdamaged", "couldn't be read"),
         ("wbgone", "isn't there"),
         ("wbneedy", "checksum"),
+        ("wbswapped", "a newer Bivio will have it"),
     ] {
         let (outcome, _) = s.install(&catalog, local.clone(), &format!("{name}.sty"));
         assert!(!outcome.ok && outcome.message.contains(says), "{name}: {}", outcome.message);
@@ -265,19 +264,14 @@ fn installs_from_ctan_and_the_bundle_then_builds_offline() {
     let found: Vec<(&str, bool, bool)> = missing.iter().map(|m| (m.file.as_str(), m.installable, m.bundled)).collect();
     assert_eq!(found, [("fixdif.sty", true, false), ("units.sty", true, true)], "{}", failed.log);
 
-    let (outcome, _) = s.install(&catalog, default_sources(SNAPSHOT), "fixdif.sty");
+    let (outcome, _) = s.install(&catalog, default_sources(), "fixdif.sty");
     assert_eq!(outcome.message, "Installed fixdif.");
     assert!(outcome.ok && s.inventory.stored().contains("fixdif.sty"));
     // units is in the compiler's bundle: Tectonic fetches it, into its cache.
-    let (outcome, _) = s.install(&catalog, default_sources(SNAPSHOT), "units.sty");
+    let (outcome, _) = s.install(&catalog, default_sources(), "units.sty");
     assert!(outcome.ok && outcome.added.is_empty() && s.inventory.installed().contains("units.sty"), "{}", outcome.message);
     let ok = build(document);
     assert!(ok.success, "{}", ok.log);
-
-    // The dated copy of the archive, for packages updated since the catalog was made.
-    s.inventory.remove(&["fixdif.sty".to_string()]);
-    let (outcome, _) = s.install(&catalog, default_sources(SNAPSHOT)[1..].to_vec(), "fixdif.sty");
-    assert!(outcome.ok, "{}", outcome.message);
 }
 
 /// A real package written for a newer LaTeX than the bundle's: taken out again, with the reason.
@@ -287,7 +281,7 @@ fn a_package_that_cant_load_is_taken_out_again() {
     if !s.has_engine() {
         return;
     }
-    let (outcome, _) = s.install(&real_catalog(), default_sources(SNAPSHOT), "tikzfill.sty");
+    let (outcome, _) = s.install(&real_catalog(), default_sources(), "tikzfill.sty");
     assert!(!outcome.ok && outcome.message.contains("newer LaTeX") && outcome.message.contains("TeX Live"), "{}", outcome.message);
     assert!(s.inventory.stored().is_empty(), "{:?}", s.inventory.stored());
 }

@@ -398,26 +398,27 @@ struct FetchError {
     message: String,
     /// The download arrived but failed verification: the connection isn't to blame.
     rejected: bool,
+    /// It isn't the file the catalog describes, as when the package is newer on CTAN.
+    outdated: bool,
 }
 
 impl FetchError {
     fn new(message: impl Into<String>) -> FetchError {
-        FetchError { message: message.into(), rejected: false }
+        FetchError { message: message.into(), rejected: false, outdated: false }
     }
     fn rejected(message: impl Into<String>) -> FetchError {
-        FetchError { message: message.into(), rejected: true }
+        FetchError { message: message.into(), rejected: true, outdated: false }
+    }
+    fn outdated(message: impl Into<String>) -> FetchError {
+        FetchError { message: message.into(), rejected: true, outdated: true }
     }
 }
 
 /// Where TeX Live keeps one package's files; {} is its name. mirror.ctan.org redirects to a
-/// nearby mirror, which has the current version. The catalog's checksums are of the day it was
-/// made (`snapshot`, "2026-12-02"), so a package updated since comes from that day's copy of the
-/// archive. Either way only the exact bytes TeX Live published are accepted.
-pub fn default_sources(snapshot: &str) -> Vec<String> {
-    vec![
-        "https://mirror.ctan.org/systems/texlive/tlnet/archive/{}.tar.xz".into(),
-        format!("https://texlive.info/tlnet-archive/{}/tlnet/archive/{{}}.tar.xz", snapshot.replace('-', "/")),
-    ]
+/// nearby mirror, a different one from time to time, so it is asked again when a mirror is down or
+/// out of date.
+pub fn default_sources() -> Vec<String> {
+    vec!["https://mirror.ctan.org/systems/texlive/tlnet/archive/{}.tar.xz".into(); 3]
 }
 
 pub struct Installer<'a> {
@@ -590,6 +591,12 @@ impl Installer<'_> {
         for (p, result) in packages.iter().zip(results) {
             match result.into_inner().unwrap().unwrap_or_else(|| Err(FetchError::new("the download stopped."))) {
                 Ok(files) => contents.push((p.n.clone(), files)),
+                Err(e) if e.outdated => {
+                    return Err(format!(
+                        "Did not install {}: {} Nothing was installed. If this keeps happening, {} has probably been updated on CTAN since this version of Bivio was made; a newer Bivio will have it.",
+                        p.n, e.message, p.n
+                    ))
+                }
                 Err(e) if e.rejected => return Err(format!("Did not install {}: {} Nothing was installed.", p.n, e.message)),
                 Err(e) => return Err(format!("Could not download {} from CTAN: {} Check your internet connection and try again.", p.n, e.message)),
             }
@@ -632,7 +639,7 @@ impl Installer<'_> {
         let (Some(checksum), Some(size)) = (checksum, p.z.filter(|z| *z > 0 && *z <= MAX_ARCHIVE_BYTES)) else {
             return Err(FetchError::rejected("Bivio's package catalog has no checksum for it, so the download couldn't be verified."));
         };
-        let mut first_error: Option<FetchError> = None;
+        let mut error: Option<FetchError> = None;
         for source in &self.sources {
             let place = source.replace("{}", &p.n);
             let got = if place.contains("://") { from_web(&place, size) } else { fs::read(&place).map_err(|_| FetchError::new("it isn't there.")) };
@@ -640,15 +647,17 @@ impl Installer<'_> {
                 if bytes.len() as u64 == size && hex(&Sha512::digest(&bytes)) == checksum {
                     Ok(bytes)
                 } else {
-                    Err(FetchError::rejected("the file CTAN sent didn't match the checksum in Bivio's package catalog, so it was discarded. The mirror may be out of date, or the file tampered with."))
+                    Err(FetchError::outdated("the file CTAN sent didn't match the checksum in Bivio's package catalog, so it was discarded."))
                 }
             });
             match checked {
                 Ok(bytes) => return Ok(bytes),
-                Err(e) => first_error = first_error.or(Some(e)),
+                // A file that doesn't match says more than a mirror that didn't answer.
+                Err(e) if e.outdated || error.is_none() => error = Some(e),
+                Err(_) => {}
             }
         }
-        Err(first_error.unwrap_or_else(|| FetchError::new("there is nowhere to download it from.")))
+        Err(error.unwrap_or_else(|| FetchError::new("there is nowhere to download it from.")))
     }
 
     fn roll_back(&self, added: &[Added]) {
@@ -841,7 +850,7 @@ fn from_web(url: &str, size: u64) -> Result<Vec<u8>, FetchError> {
     if !url.starts_with("https://") {
         return Err(insecure());
     }
-    let too_much = || FetchError::rejected("the mirror sent more data than the package should have, so it was discarded.");
+    let too_much = || FetchError::outdated("the file CTAN sent is larger than Bivio's package catalog says, so it was discarded.");
     let response = web_agent()?.get(url).call().map_err(|e| match e {
         ureq::Error::Status(code, _) => FetchError::new(format!("the server answered {code}.")),
         ureq::Error::Transport(t) if t.kind() == ureq::ErrorKind::InsecureRequestHttpsOnly => insecure(),

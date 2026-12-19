@@ -511,12 +511,6 @@ fn package_topics() -> Res<Vec<String>> {
     Ok(package_catalog()?.common_topics(40))
 }
 
-/// The day the catalog's checksums are of (Vendor/TeXCatalog/SOURCE.json, "2026-12-02 00:49 UTC").
-fn catalog_day() -> String {
-    let source: serde_json::Value = serde_json::from_str(include_str!("../../../Vendor/TeXCatalog/SOURCE.json")).unwrap_or_default();
-    source["signed"].as_str().and_then(|s| s.split(' ').next()).unwrap_or_default().to_string()
-}
-
 #[derive(Serialize)]
 struct Installed {
     ok: bool,
@@ -542,7 +536,7 @@ async fn install_package(app: tauri::AppHandle, file: String) -> Res<Installed> 
             inventory: &state.inventory,
             compiler: &compiler,
             scratch: state.builds_root.with_file_name("installs"),
-            sources: installer::default_sources(&catalog_day()),
+            sources: installer::default_sources(),
             progress: &|line: &str| {
                 let _ = app.emit("install-progress", line);
             },

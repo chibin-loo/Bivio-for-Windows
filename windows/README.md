@@ -82,7 +82,7 @@ For each version: write what is new in `RELEASE_NOTES.md`, push, wait for **Wind
 `core/src/installer.rs` ports `PackageInstaller.swift`, with the same safeguards (`SECURITY.md`). Only a click on Install gets there; assistants see what is missing but have no tool to install it. A package in the built-in compiler's bundle is downloaded by Tectonic into its cache. The others, about a thousand, come from CTAN's TeX Live archive into `%LOCALAPPDATA%\local.bivio.editor\Packages`, which the built-in compiler and TeX Live both search. MiKTeX installs packages itself and is left alone. The package is then loaded in a test document in the sandbox; if it can't load, everything the install brought is taken out again and the message says why.
 
 - Every archive must match the SHA-512 checksum and size TeX Live published, which the bundled catalog carries. It is read in memory and never unpacked as it is: only plain TeX files are written, never over an existing file, and an archive with a path that leads outside, or a program among its TeX files, is refused.
-- The catalog is of one day (`Vendor/TeXCatalog/SOURCE.json`), and packages are updated daily. When CTAN's current copy no longer matches, or no mirror answers, Bivio gets that day's copy from the dated TeX Live archive at texlive.info, checked the same way. (The macOS app refuses such a package until its catalog is updated.)
+- The catalog is of one day (`Vendor/TeXCatalog/SOURCE.json`), and CTAN is updated daily. A package that has changed since is refused, as on macOS, until a Bivio with a newer catalog (`scripts/make_catalog.py`); about 2% of packages had changed after 17 days, so refresh the catalog for each release.
 
 ## SyncTeX
 
