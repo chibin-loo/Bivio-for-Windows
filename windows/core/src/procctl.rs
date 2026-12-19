@@ -371,11 +371,16 @@ mod imp {
         block
     }
 
+    /// Changing an access list is read, modify, write: two at once on the same folder (the
+    /// package cache, %APPDATA%) lose one of the changes. One at a time.
+    static GRANTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     pub fn spawn(spec: &Spec) -> io::Result<(Process, Guard)> {
         let guard = job(spec.cpu_seconds, spec.memory_bytes)?;
         // The jail's grants and capability live until the process has been created.
         let container = match spec.jail {
             Some(j) => {
+                let _one_at_a_time = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
                 let c = Container::open(&j.name)?;
                 for p in &j.executables {
                     grant(p, c.sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
