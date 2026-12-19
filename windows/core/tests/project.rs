@@ -38,3 +38,48 @@ fn rename_move_and_duplicate_keep_the_main_document() {
     p.forget(&parts);
     assert!(p.main.is_none());
 }
+
+#[test]
+fn saving_keeps_the_files_line_endings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Project::create(&tmp.path().join("p"), Engine::Builtin).unwrap();
+    let file = p.root.join("notes.tex");
+    let disk = || fs::read_to_string(&file).unwrap();
+
+    fs::write(&file, "one\r\ntwo\r\n").unwrap();
+    assert_eq!(p.read_text("notes.tex").unwrap(), "one\ntwo\n");
+    p.write_text("notes.tex", "one\nnew\ntwo\n", Some("one\ntwo\n")).unwrap();
+    assert_eq!(disk(), "one\r\nnew\r\ntwo\r\n");
+
+    fs::write(&file, "one\ntwo\n").unwrap();
+    p.write_text("notes.tex", "one\r\nnew\r\n", None).unwrap();
+    assert_eq!(disk(), "one\nnew\n");
+
+    // A file with no line endings of its own takes the text as it comes.
+    fs::write(&file, "").unwrap();
+    p.write_text("notes.tex", "a\r\nb\r\n", None).unwrap();
+    assert_eq!(disk(), "a\r\nb\r\n");
+}
+
+#[test]
+fn saving_never_overwrites_another_programs_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Project::create(&tmp.path().join("p"), Engine::Builtin).unwrap();
+    let file = p.root.join("notes.tex");
+    fs::write(&file, "start\r\n").unwrap();
+
+    p.write_text("notes.tex", "mine\n", Some("start\n")).unwrap();
+    // The version it replaced is kept.
+    assert_eq!(fs::read_to_string(p.root.join(".bivio/backups/notes.tex")).unwrap(), "start\r\n");
+
+    fs::write(&file, "theirs\r\n").unwrap();
+    let refused = p.write_text("notes.tex", "mine again\n", Some("mine\n")).unwrap_err();
+    assert!(refused.to_string().starts_with("DISK_CONFLICT"), "{refused}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "theirs\r\n");
+
+    // The same change on both sides, and a file that went away, are not conflicts.
+    p.write_text("notes.tex", "theirs\n", Some("mine\n")).unwrap();
+    fs::remove_file(&file).unwrap();
+    p.write_text("notes.tex", "back\n", Some("theirs\n")).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "back\n");
+}

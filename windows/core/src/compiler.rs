@@ -307,6 +307,12 @@ impl Compiler {
         self.sandbox && procctl::JAIL_SUPPORTED && !(miktex && self.miktex_unsandboxed)
     }
 
+    /// The folder a build with this engine reads the project from, which SyncTeX's paths name: the
+    /// sandbox's copy, or the project itself when the engine runs without the sandbox.
+    pub fn source_root(&self, engine: Engine, project: &Path, folders: &BuildFolders) -> PathBuf {
+        if self.sandboxed(engine) { folders.source() } else { project.to_path_buf() }
+    }
+
     /// True when the built-in compiler's cache holds nothing yet, so a build can't work offline.
     pub fn cache_is_empty(&self) -> bool {
         fs::read_dir(&self.cache).map(|mut d| d.next().is_none()).unwrap_or(true)

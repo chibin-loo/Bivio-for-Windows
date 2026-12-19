@@ -23,7 +23,7 @@ anyway**. It installs for the current user only, with no administrator rights.
 
 ### Ported from the macOS app
 
-- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment). Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Edits made by other programs are picked up.
+- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment). Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Saving keeps a file's own line endings (CRLF or LF) and the version it replaces (in `.bivio/backups`). Edits made by other programs are picked up; if one changes the file while you have unsaved edits, nothing is overwritten and a bar offers **Keep both** or **Use the disk version**.
 - **Compiling:** with the bundled Tectonic (XeLaTeX, offline from a package cache that ships with the app), or with TeX Live or MiKTeX. It has the same time limit and Stop as the Mac app, a fresh folder for each build, and the last good PDF stays on screen when a build fails.
 - **The failure strip:** every rule of `BuildReasons.swift`, with a link to the line.
 - **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
@@ -68,7 +68,7 @@ The macOS app runs the reference C parser inside its sandbox, because a `.syncte
 
 ## Assistants (MCP)
 
-The app listens on `\\.\pipe\bivio-agent-<user name>`. Remote clients are refused, nothing else can take the name first, and app containers (such as the build sandbox) can't open it. On Linux it listens on a private Unix socket. `MCP/server.mjs` finds it by default. The window carries out each request on the live editor, so unsaved text and conflicts behave as on macOS. One deliberate difference: `open_external` opens documents, pictures and text only, because on Windows "open" runs a program or script. `MCP/tests/windows-smoke.mjs` drives the installed app through the server in CI.
+The app listens on `\\.\pipe\bivio-agent-<user name>`. Remote clients are refused, nothing else can take the name first, and app containers (such as the build sandbox) can't open it. On Linux it listens on a private Unix socket. `MCP/server.mjs` finds it by default. The window carries out each request on the live editor, so unsaved text and conflicts behave as on macOS. One deliberate difference: `open_external` opens PDFs, pictures and LaTeX or plain text files only, because on Windows "open" runs a program or script (including `.py`, where Python is installed). `MCP/tests/windows-smoke.mjs` drives the installed app through the server in CI.
 
 To build the server without the macOS app, copy `windows/mcp-tuning.json` to `MCP/tuning.json` (on a Mac, `scripts/build.sh` writes it from `Tuning.swift`).
 

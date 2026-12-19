@@ -52,6 +52,11 @@
         </aside>
         <section id="editor-pane">
           <div id="editor-head"><span id="editor-file"></span><span id="editor-state"></span></div>
+          <div id="conflict" class="hidden" role="alert">
+            <div class="conflict-text">Another program changed this file while you were editing it. Your edits aren't saved, so nothing is overwritten.</div>
+            <button id="conflict-copy" title="Saves your edits in a new file beside this one, then shows the disk version here">Keep both</button>
+            <button id="conflict-reload" title="Replaces your edits with the version on disk (Undo brings them back)">Use the disk version</button>
+          </div>
           <div id="editor"></div>
         </section>
         <div id="divider" title="Drag to resize"></div>

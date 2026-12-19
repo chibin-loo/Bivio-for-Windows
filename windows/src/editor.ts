@@ -64,6 +64,8 @@ export class SourceEditor {
         { key: "Mod-b", run: () => this.runCommand("bold") },
         { key: "Mod-i", run: () => this.runCommand("italic") },
         { key: "Mod-/", run: () => this.runCommand("comment") },
+        // The window compiles on Ctrl+Enter (main.ts); CodeMirror's own command would add a line.
+        { key: "Mod-Enter", run: () => true },
       ])),
       keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
       EditorView.domEventHandlers({

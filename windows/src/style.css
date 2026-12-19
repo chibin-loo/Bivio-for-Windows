@@ -115,6 +115,9 @@ input.new-entry { width: 100%; font: inherit; color: inherit; background: var(--
 #strip .strip-hint { opacity: 0.85; margin-top: 2px; }
 #strip .strip-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 #strip button:not(.link) { background: #fff; color: #111; border: none; }
+#conflict { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: var(--strip); color: #fff; flex-shrink: 0; }
+#conflict .conflict-text { flex: 1; min-width: 0; }
+#conflict button { background: #fff; color: #111; border: none; flex-shrink: 0; }
 #viewing-bar { display: flex; justify-content: space-between; padding: 6px 12px; background: var(--accent-soft); border-bottom: 1px solid var(--line); }
 #pdf-scroll { flex: 1; overflow: auto; padding: 16px; position: relative; }
 #pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 14px; }

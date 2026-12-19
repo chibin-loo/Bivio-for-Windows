@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -90,6 +91,11 @@ assert.ok(files.includes('notes/agent.txt') && files.includes('notes/renamed.txt
 record('create_file, duplicate_file, rename_file, list_files');
 await tool('create_file', { path: 'notes/run.bat', text: 'echo hi\r\n' });
 await tool('open_external', { path: 'notes/run.bat' }, 'NOT_OPENABLE');
+// Run by their language where it's installed, so opening one would run what an assistant wrote.
+for (const ext of ['py', 'lua', 'html']) {
+  await tool('create_file', { path: `notes/run.${ext}`, text: 'x' });
+  await tool('open_external', { path: `notes/run.${ext}` }, 'NOT_OPENABLE');
+}
 const sel = await tool('read_file', { path: 'report.tex' });
 const word = sel.text.indexOf('Numerical');
 const bolded = await tool('execute_latex_command', { command: 'bold', expected_sha256: sel.sha256, start_utf16: word, length_utf16: 'Numerical'.length });
@@ -145,6 +151,72 @@ await tool('list_shortcuts', {}, 'UNSUPPORTED');
 const stale = await client.callTool({ name: 'list_files', arguments: { session_id: '00000000-0000-4000-8000-000000000000' } });
 assert.equal(stale.isError, true);
 record('unavailable engines, unsupported tools and stale sessions are refused');
+
+// Saving: the file's Windows line endings stay, and another program's change is never overwritten.
+const crlfFile = path.join(project, 'notes', 'crlf.tex');
+await tool('create_file', { path: 'notes/crlf.tex', text: 'one\r\ntwo\r\n' });
+await tool('open_file', { path: 'notes/crlf.tex' });
+const crlf = await tool('read_file', { path: 'notes/crlf.tex' });
+assert.equal(crlf.text, 'one\ntwo\n');
+await tool('apply_edit', { path: 'notes/crlf.tex', expected_sha256: crlf.sha256, edits: [{ start_utf16: 4, length_utf16: 0, text: 'new\n' }] });
+await tool('save_file');
+assert.equal(await fs.readFile(crlfFile, 'utf8'), 'one\r\nnew\r\ntwo\r\n');
+record('saving keeps Windows line endings');
+for (let attempt = 1; ; attempt++) {
+  const open = await tool('read_file', { path: 'notes/crlf.tex' });
+  const theirs = `theirs ${attempt}\r\n`;
+  await fs.writeFile(crlfFile, theirs);
+  try {
+    await tool('apply_edit', { path: 'notes/crlf.tex', expected_sha256: open.sha256, edits: [{ start_utf16: 0, length_utf16: 0, text: 'mine ' }] });
+  } catch (e) {
+    // The app noticed the disk change just before the edit: try again.
+    if (attempt < 5 && String(e).includes('CONTENT_CONFLICT')) continue;
+    throw e;
+  }
+  await tool('save_file', {}, 'DISK_CONFLICT');
+  await tool('open_file', { path: 'report.tex' }, 'DISK_CONFLICT');
+  await tool('compile', {}, 'DISK_CONFLICT');
+  assert.equal((await tool('get_state')).open_file, 'notes/crlf.tex');
+  assert.equal((await tool('read_file', { path: 'notes/crlf.tex' })).text, 'mine ' + open.text);
+  assert.equal(await fs.readFile(crlfFile, 'utf8'), theirs);
+  // The other program puts its change back: nothing is in conflict any more.
+  await fs.writeFile(crlfFile, open.text.replaceAll('\n', '\r\n'));
+  await tool('save_file');
+  assert.equal(await fs.readFile(crlfFile, 'utf8'), ('mine ' + open.text).replaceAll('\n', '\r\n'));
+  break;
+}
+await tool('open_file', { path: 'report.tex' });
+record("a conflicting save is refused: the edits stay open and the other program's change stays on disk");
+
+if (process.platform === 'win32') {
+  // Minimized, the window draws nothing: a compile must still finish.
+  const show = (how) => execFileSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'; $h = (Get-Process bivio | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle; [void][W.U]::ShowWindow($h, ${how}); Start-Sleep -Milliseconds 700; [W.U]::IsIconic($h)`], { encoding: 'utf8' }).trim();
+  assert.equal(show(6), 'True', 'the window should be minimized');
+  for (let i = 0; i < 2; i++) {
+    const t = Date.now();
+    assert.equal((await tool('compile')).success, true);
+    assert.ok(Date.now() - t < 60000, 'compiling while minimized took too long');
+  }
+  assert.equal(show(9), 'False', 'the window should be back');
+  record('compiling works while the window is minimized');
+}
+
+// Opening another project while this one compiles: its PDF must not become the other's.
+const second = project + ' Two';
+await fs.cp(project, second, { recursive: true });
+const secondMain = path.join(second, 'report.tex');
+await fs.writeFile(secondMain, (await fs.readFile(secondMain, 'utf8')).replace(after, '\\author{Second Project}'));
+await fs.rm(path.join(second, 'report.pdf'), { force: true });
+await tool('set_options', { auto: true });
+const first = await tool('read_file', { path: 'report.tex' });
+await tool('apply_edit', { path: 'report.tex', expected_sha256: first.sha256, edits: [{ start_utf16: 0, length_utf16: 0, text: '% again\n' }] });
+for (let i = 0; i < 100 && !(await tool('get_state')).building; i++) await new Promise((r) => setTimeout(r, 50));
+session = (await tool('open_project', { path: second })).session_id;
+const exportedSecond = await tool('export_pdf');
+assert.equal(path.resolve(exportedSecond.path).toLowerCase(), path.resolve(second, 'report.pdf').toLowerCase());
+const secondText = (await tool('get_pdf_text', { page: 1 })).text;
+assert.ok(secondText.includes('Second Project') && !secondText.includes('Agent Report'), secondText.slice(0, 300));
+record("switching projects during a compile doesn't mix up their PDFs");
 
 await tool('set_options', { auto: true });
 console.log(`\nAgent smoke test: ${passed.length} checks passed.`);

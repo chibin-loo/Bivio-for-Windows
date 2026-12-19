@@ -4,7 +4,7 @@
 mod bridge;
 
 use bivio_core::synctex::{Hit, ProjectSync, SyncTex};
-use bivio_core::{compiler, procctl, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
+use bivio_core::{compiler, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,13 +16,15 @@ struct AppState {
     project: Mutex<Option<Project>>,
     compiler: Compiler,
     builds_root: PathBuf,
-    /// The output folder of the current project's last successful build.
-    last_good: Mutex<Option<PathBuf>>,
+    /// The current project's last successful build. Locked after `project` when both are held.
+    last_good: Mutex<Option<GoodBuild>>,
     /// One build at a time.
     building: Mutex<()>,
     /// SyncTeX for the last good build, read on first use: (build folder, parsed).
     sync: Mutex<Option<(PathBuf, Arc<ProjectSync>)>>,
     generation: AtomicU64,
+    /// Counts projects opened: a build that outlives its project is thrown away.
+    session: AtomicU64,
     /// False while the bundled package cache is being copied into place on first launch.
     cache_ready: Arc<(Mutex<bool>, Condvar)>,
     resources: PathBuf,
@@ -30,6 +32,26 @@ struct AppState {
     settings_path: PathBuf,
     /// A file or folder passed on the command line (Open With, double-click on a .tex).
     startup_path: Option<String>,
+}
+
+/// A successful build, with what it was a build of: the project's main document or compiler may
+/// have changed since.
+#[derive(Clone)]
+struct GoodBuild {
+    dir: PathBuf,
+    /// The main document it built (followed through renames), and its name without .tex then.
+    main: PathBuf,
+    stem: String,
+    /// The main document's folder then, relative to the project.
+    main_dir: String,
+    /// Where the build read the project from.
+    source: PathBuf,
+}
+
+impl GoodBuild {
+    fn pdf(&self) -> PathBuf {
+        self.dir.join(format!("{}.pdf", self.stem))
+    }
 }
 
 #[derive(Serialize)]
@@ -70,6 +92,8 @@ struct BuildOutcome {
     needs_sandbox_access: bool,
     /// MiKTeX can't run in the sandbox: offer to run it without, if the user chooses.
     needs_miktex_choice: bool,
+    /// The project or its main document changed while this ran, so the result was thrown away.
+    superseded: bool,
 }
 
 type Res<T> = Result<T, String>;
@@ -105,11 +129,15 @@ fn default_engine_with(c: &Compiler, chosen: Option<Engine>) -> Engine {
 }
 
 fn install(state: &AppState, p: Project) -> ProjectInfo {
+    // A build still running is for the project being left.
+    state.compiler.cancel.cancel();
     BuildFolders::new(&state.builds_root, &p.root).keep_only(None);
-    *state.last_good.lock().unwrap() = None;
     state.generation.fetch_add(1, Ordering::SeqCst);
     let i = info(&p);
-    *state.project.lock().unwrap() = Some(p);
+    let mut project = state.project.lock().unwrap();
+    state.session.fetch_add(1, Ordering::SeqCst);
+    *state.last_good.lock().unwrap() = None;
+    *project = Some(p);
     i
 }
 
@@ -174,8 +202,8 @@ fn read_file(state: State<AppState>, path: String) -> Res<TextFile> {
 }
 
 #[tauri::command]
-fn write_file(state: State<AppState>, path: String, text: String) -> Res<u64> {
-    with_project(&state, |p| p.write_text(&path, &text))
+fn write_file(state: State<AppState>, path: String, text: String, base: Option<String>) -> Res<u64> {
+    with_project(&state, |p| p.write_text(&path, &text, base.as_deref()))
 }
 
 #[tauri::command]
@@ -194,7 +222,13 @@ fn create_entry(state: State<AppState>, path: String, folder: bool) -> Res<Proje
 #[tauri::command]
 fn rename_entry(state: State<AppState>, from: String, to: String) -> Res<ProjectInfo> {
     with_project(&state, |p| {
+        let before = p.main.clone();
         p.rename_entry(&from, &to)?;
+        if let (Some(good), Some(main)) = (state.last_good.lock().unwrap().as_mut(), p.main.clone()) {
+            if Some(&good.main) == before.as_ref() {
+                good.main = main;
+            }
+        }
         Ok(info(p))
     })
 }
@@ -264,11 +298,15 @@ async fn compile(app: tauri::AppHandle, allow_downloads: bool) -> Res<BuildOutco
 }
 
 fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
-    let (root, main, engine) = {
+    let _one_at_a_time = state.building.lock().unwrap();
+    // Before anything that waits, so a Stop from here on counts.
+    state.compiler.cancel.reset();
+    let (root, main, main_dir, engine, session) = {
         let guard = state.project.lock().unwrap();
         let p = guard.as_ref().ok_or("No project is open.")?;
         let main = p.main.clone().ok_or("Choose a main document first: right-click a .tex file and choose Set as Main Document.")?;
-        (p.root.clone(), main, p.engine)
+        let main_dir = p.relative(main.parent().unwrap_or(&p.root));
+        (p.root.clone(), main, main_dir, p.engine, state.session.load(Ordering::SeqCst))
     };
     // Wait for the first-launch copy of the package cache.
     {
@@ -278,10 +316,7 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
             ready = cv.wait(ready).unwrap();
         }
     }
-    let _one_at_a_time = state.building.lock().unwrap();
-    // A newer request wins: a build that queued behind this one supersedes it.
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    state.compiler.cancel.reset();
 
     // The current TeX Live installation, found again in case it changed.
     let compiler = Compiler {
@@ -294,9 +329,9 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
         miktex_unsandboxed: settings_value(&state.settings_path, "miktexWithoutSandbox").and_then(|v| v.as_bool()).unwrap_or(false),
     };
     let folders = BuildFolders::new(&state.builds_root, &root);
-    let previous = state.last_good.lock().unwrap().clone();
+    let previous = state.last_good.lock().unwrap().as_ref().map(|g| g.dir.clone());
     let output = folders.fresh().map_err(e)?;
-    let result = compiler.build(&BuildRequest {
+    let mut result = compiler.build(&BuildRequest {
         main: &main,
         project: &root,
         output: &output,
@@ -305,8 +340,24 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
         timeout: compiler::TIMEOUT,
         previous: previous.as_deref(),
     });
-    if result.success {
-        *state.last_good.lock().unwrap() = Some(output.clone());
+    // Opening another project, or choosing another main document, while this ran: its PDF must not
+    // become theirs. Checked and recorded under the project's lock, so neither can change between.
+    let superseded = {
+        let project = state.project.lock().unwrap();
+        let same = state.session.load(Ordering::SeqCst) == session && project.as_ref().and_then(|p| p.main.as_ref()) == Some(&main);
+        if same && result.success {
+            let stem = main.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let source = compiler.source_root(engine, &root, &folders);
+            *state.last_good.lock().unwrap() = Some(GoodBuild { dir: output.clone(), main: main.clone(), stem, main_dir, source });
+        }
+        !same
+    };
+    if superseded {
+        let _ = std::fs::remove_dir_all(&output);
+        result.success = false;
+        result.cancelled = true;
+        result.pdf = None;
+    } else if result.success {
         folders.keep_only(Some(&output));
     } else {
         folders.keep_only(previous.as_deref());
@@ -314,7 +365,7 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
     let needs_download = engine == Engine::Builtin && !allow_downloads && !result.success && !result.cancelled && missing_files(&result, &compiler);
     let needs_sandbox_access = cfg!(windows) && engine != Engine::Builtin && result.log.contains("Can't get long name for");
     let needs_miktex_choice = result.log.contains("MiKTeX can't run inside Bivio's build sandbox");
-    Ok(BuildOutcome { result, generation, needs_download, needs_sandbox_access, needs_miktex_choice })
+    Ok(BuildOutcome { result, generation, needs_download, needs_sandbox_access, needs_miktex_choice, superseded })
 }
 
 /// Did the built-in compiler stop because a file isn't in its cache?
@@ -332,28 +383,21 @@ fn missing_files(r: &compiler::BuildResult, c: &Compiler) -> bool {
 
 /// SyncTeX for the last good build, parsed once per build.
 fn project_sync(state: &AppState) -> Res<Arc<ProjectSync>> {
-    let dir = state.last_good.lock().unwrap().clone().ok_or("No PDF yet.")?;
+    let good = state.last_good.lock().unwrap().clone().ok_or("No PDF yet.")?;
+    let dir = good.dir;
     if let Some((d, s)) = state.sync.lock().unwrap().as_ref() {
         if *d == dir {
             return Ok(s.clone());
         }
     }
-    let (root, main, files) = {
+    let files: Vec<String> = {
         let g = state.project.lock().unwrap();
-        let p = g.as_ref().ok_or("No project is open.")?;
-        let main = p.main.clone().ok_or("No main document.")?;
-        let files: Vec<String> = p.list().into_iter().filter(|f| !f.is_dir).map(|f| f.path).collect();
-        (p.root.clone(), main, files)
+        g.as_ref().ok_or("No project is open.")?.list().into_iter().filter(|f| !f.is_dir).map(|f| f.path).collect()
     };
-    let stem = main.file_stem().unwrap().to_string_lossy().into_owned();
+    let stem = good.stem;
     let file = [format!("{stem}.synctex.gz"), format!("{stem}.synctex")].into_iter().map(|n| dir.join(n)).find(|p| p.is_file()).ok_or("This build has no SyncTeX data.")?;
     let tex = SyncTex::load(&file).map_err(e)?;
-    let build_root = if state.compiler.sandbox && procctl::JAIL_SUPPORTED { BuildFolders::new(&state.builds_root, &root).source() } else { root.clone() };
-    let main_dir = {
-        let g = state.project.lock().unwrap();
-        g.as_ref().map(|p| p.relative(main.parent().unwrap_or(&root))).unwrap_or_default()
-    };
-    let sync = Arc::new(ProjectSync::new(tex, &build_root, &main_dir, &files));
+    let sync = Arc::new(ProjectSync::new(tex, &good.source, &good.main_dir, &files));
     *state.sync.lock().unwrap() = Some((dir, sync.clone()));
     Ok(sync)
 }
@@ -496,7 +540,7 @@ async fn allow_sandbox_access() -> Res<()> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(windows)]
         {
-            procctl::allow_app_containers_to_read(&texlive.root()).map_err(e)
+            bivio_core::procctl::allow_app_containers_to_read(&texlive.root()).map_err(e)
         }
         #[cfg(not(windows))]
         {
@@ -515,12 +559,17 @@ fn sha256_hex(text: String) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The last good build, if it is of the main document as it is now.
+fn current_build(state: &AppState) -> Option<GoodBuild> {
+    let project = state.project.lock().unwrap();
+    let main = project.as_ref()?.main.as_ref()?;
+    state.last_good.lock().unwrap().clone().filter(|g| g.main == *main)
+}
+
 /// The last good build's PDF, for agents.
 #[tauri::command]
 fn build_pdf_path(state: State<AppState>) -> Option<String> {
-    let main = state.project.lock().unwrap().as_ref().and_then(|p| p.main.clone())?;
-    let dir = state.last_good.lock().unwrap().clone()?;
-    Some(dir.join(format!("{}.pdf", main.file_stem()?.to_string_lossy())).to_string_lossy().into_owned())
+    current_build(&state).map(|g| g.pdf().to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -530,10 +579,7 @@ fn cancel_build(state: State<AppState>) {
 
 #[tauri::command]
 fn pdf_bytes(state: State<AppState>) -> Res<Response> {
-    let main = state.project.lock().unwrap().as_ref().and_then(|p| p.main.clone()).ok_or("No document.")?;
-    let dir = state.last_good.lock().unwrap().clone().ok_or("No PDF yet.")?;
-    let pdf = dir.join(format!("{}.pdf", main.file_stem().unwrap().to_string_lossy()));
-    std::fs::read(pdf).map(Response::new).map_err(e)
+    std::fs::read(current_build(&state).ok_or("No PDF yet.")?.pdf()).map(Response::new).map_err(e)
 }
 
 /// A PDF from the project's files, for viewing in the preview pane.
@@ -545,15 +591,9 @@ fn project_file_bytes(state: State<AppState>, path: String) -> Res<Response> {
 /// Copies the last good PDF beside the main document, with its name.
 #[tauri::command]
 fn export_pdf(state: State<AppState>) -> Res<String> {
-    let (main, root) = {
-        let g = state.project.lock().unwrap();
-        let p = g.as_ref().ok_or("No project is open.")?;
-        (p.main.clone().ok_or("No main document.")?, p.root.clone())
-    };
-    let dir = state.last_good.lock().unwrap().clone().ok_or("There is no successful build to export yet.")?;
-    let stem = main.file_stem().unwrap().to_string_lossy().into_owned();
-    let dest = main.parent().unwrap_or(&root).join(format!("{stem}.pdf"));
-    std::fs::copy(dir.join(format!("{stem}.pdf")), &dest).map_err(e)?;
+    let good = current_build(&state).ok_or("There is no successful build to export yet.")?;
+    let dest = good.main.with_extension("pdf");
+    std::fs::copy(good.pdf(), &dest).map_err(e)?;
     Ok(dest.to_string_lossy().into_owned())
 }
 
@@ -572,12 +612,11 @@ fn file_info(state: State<AppState>, path: String) -> Res<serde_json::Value> {
     })
 }
 
-/// Kinds of file Bivio will hand to their default app: documents, pictures and text, never a
-/// program or script (on Windows, "open" runs those).
-const OPENABLE: &[&str] = &[
-    "pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "svg", "webp", "eps", "ps", "txt", "md", "csv", "tsv", "json", "xml", "yaml", "yml",
-    "tex", "bib", "sty", "cls", "bst", "log", "aux", "docx", "xlsx", "pptx", "odt", "ods", "html", "htm", "rtf", "dat", "m", "py", "r", "jl", "lua",
-];
+/// Kinds of file an assistant may hand to their default app: the macOS app's list
+/// (agentOpenableExtensions) and more kinds of picture. Never anything Windows or another program
+/// runs when it's opened, and an assistant can write the file first: that rules out .py, .lua, .r
+/// and .jl (run where their languages are installed), .html and .svg (scripts) and .ps and .eps.
+const OPENABLE: &[&str] = &["pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "tex", "bib", "sty", "cls", "txt", "md", "m", "csv"];
 
 /// Opens a project file with its default app (for assistants, as on macOS), if it's a document.
 #[tauri::command]
@@ -598,7 +637,7 @@ fn reveal(state: State<AppState>, path: String) -> Res<()> {
 
 #[tauri::command]
 fn build_log_path(state: State<AppState>) -> Option<String> {
-    state.last_good.lock().unwrap().as_ref().map(|d| d.join("compiler-output.txt").to_string_lossy().into_owned())
+    state.last_good.lock().unwrap().as_ref().map(|g| g.dir.join("compiler-output.txt").to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -697,6 +736,7 @@ pub fn run() {
                 building: Mutex::new(()),
                 sync: Mutex::new(None),
                 generation: AtomicU64::new(0),
+                session: AtomicU64::new(0),
                 cache_ready: ready,
                 resources,
                 settings_path: app.path().app_config_dir()?.join("settings.json"),

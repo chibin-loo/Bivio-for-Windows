@@ -21,7 +21,7 @@ interface Issue { file: string; line: number; message: string; severity: "error"
 interface Reason { title: string; hint: string; file: string; line: number; moreErrors: number }
 interface Build {
   success: boolean; log: string; seconds: number; issues: Issue[]; cancelled: boolean;
-  reason: Reason | null; summary: string; suggestion: string; generation: number; needsDownload: boolean; needsSandboxAccess: boolean; needsMiktexChoice: boolean;
+  reason: Reason | null; summary: string; suggestion: string; generation: number; superseded: boolean; needsDownload: boolean; needsSandboxAccess: boolean; needsMiktexChoice: boolean;
 }
 
 const SAVE_DELAY = 400; // Sources/Tuning.swift: Editing.autosaveDelay
@@ -41,8 +41,13 @@ const prefs = {
 let project: ProjectInfo | null = null;
 let current: string | null = null; // the file in the editor, relative
 let stamp = 0;
+/** The open file's text as last read or saved: a save checks the disk still has it. */
+let loaded = "";
 let dirty = false;
 let saveTimer = 0;
+let saving: Promise<boolean> | null = null;
+/** Why the last save didn't happen; the edits stay in the editor and are tried again. */
+let saveProblem: "conflict" | "failed" | null = null;
 let building = false;
 let buildAgain = false;
 let lastBuild: Build | null = null;
@@ -78,7 +83,7 @@ const packagePanel = new PackagePanel($("packages"), { addImports: (lines) => ad
 /** Adds package lines before \begin{document} of the main document, skipping ones already there. */
 async function addToPreamble(lines: string[]) {
   if (!project?.main) return status("Choose a main document first.", "bad");
-  await flush();
+  if (!(await flush())) return;
   const isOpen = current === project.main;
   const text = isOpen ? editor.text : (await invoke<{ text: string }>("read_file", { path: project.main })).text;
   const missing = lines.filter((l) => !text.includes(l));
@@ -89,7 +94,7 @@ async function addToPreamble(lines: string[]) {
   if (isOpen) {
     editor.view.dispatch({ changes: { from: at, insert } });
   } else {
-    await invoke("write_file", { path: project.main, text: text.slice(0, at) + insert + text.slice(at) });
+    await invoke("write_file", { path: project.main, text: text.slice(0, at) + insert + text.slice(at), base: text });
     if (prefs.auto) compile();
   }
   status(`Added ${missing.join(", ")}`, "ok");
@@ -109,7 +114,7 @@ function showError(e: unknown) {
 // ── Projects ──────────────────────────────────────────────────────────────────────────────
 
 async function openPath(path: string, command = "open_project") {
-  await flush();
+  if (!(await flush())) return;
   try {
     show(await invoke<ProjectInfo>(command, { path }));
   } catch (e) {
@@ -118,6 +123,9 @@ async function openPath(path: string, command = "open_project") {
 }
 
 async function show(info: ProjectInfo) {
+  clearTimeout(saveTimer);
+  dirty = false;
+  setSaveProblem(null);
   project = info;
   sessionId = newId();
   pdfStale = true;
@@ -230,8 +238,7 @@ function fileMenu(ev: MouseEvent, f: FileEntry) {
   if (/\.tex$/i.test(f.path) && f.path !== project?.main) {
     items.push(["Set as Main Document", async () => {
       try {
-        project = await invoke<ProjectInfo>("set_main", { path: f.path });
-        renderFiles();
+        await chooseMain(f.path);
         compile();
       } catch (e) { showError(e); }
     }]);
@@ -241,6 +248,17 @@ function fileMenu(ev: MouseEvent, f: FileEntry) {
   items.push(["Delete…", () => deleteEntry(f)]);
   items.push(["Show in Explorer", () => invoke("reveal", { path: f.path }).catch(showError)]);
   contextMenu(ev.clientX, ev.clientY, items);
+}
+
+/** Makes a file the main document. The PDF and build so far were the other document's. */
+async function chooseMain(path: string) {
+  const before = project?.main;
+  project = await invoke<ProjectInfo>("set_main", { path });
+  if (project.main !== before) {
+    lastBuild = null;
+    pdfStale = true;
+  }
+  renderFiles();
 }
 
 function contextMenu(x: number, y: number, items: [string, () => void][]) {
@@ -267,7 +285,7 @@ function moved(path: string | null, from: string, to: string) {
 /** Renames or moves a file, keeping the open file and viewed PDF pointed at it. Throws. */
 async function renameTo(from: string, to: string) {
   if (from === to) return;
-  await flush();
+  if (!(await flush())) throw "Your latest edits couldn't be saved, so nothing was renamed or moved.";
   project = await invoke<ProjectInfo>("rename_entry", { from, to });
   current = moved(current, from, to);
   viewing = moved(viewing, from, to);
@@ -327,6 +345,9 @@ async function deleteEntry(f: FileEntry) {
     project = await invoke<ProjectInfo>("trash_entry", { path: f.path });
     if (current && moved(current, f.path, "\u0000") !== current) {
       current = null;
+      clearTimeout(saveTimer);
+      dirty = false;
+      setSaveProblem(null);
       editor.load("", hooks);
       $("editor-file").textContent = "";
       const next = project.main ?? project.files.find((x) => x.path.endsWith(".tex"))?.path;
@@ -371,20 +392,27 @@ function newEntry(folder: boolean) {
 
 // ── Editing and saving ────────────────────────────────────────────────────────────────────
 
-async function openFile(path: string) {
-  await flush();
+/** Opens a file in the editor. False if it can't be read, or if the edits in the file now open
+ *  can't be saved: it stays open then, so they aren't lost. */
+async function openFile(path: string): Promise<boolean> {
+  if (path === current) return true;
+  if (!(await flush())) return false;
   try {
     const file = await invoke<{ text: string; stamp: number }>("read_file", { path });
+    if (!(await flush())) return false; // typed while it was being read
     current = path;
     stamp = file.stamp;
+    loaded = file.text;
     dirty = false;
     editor.load(file.text, hooks);
     $("editor-file").textContent = path;
     $("editor-state").textContent = "";
     renderFiles();
     renderOutline();
+    return true;
   } catch (e) {
     showError(e);
+    return false;
   }
 }
 
@@ -395,37 +423,105 @@ function edited() {
   $("editor-state").textContent = "Edited";
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(async () => {
-    await flush();
-    if (prefs.auto) compile();
+    if ((await flush()) && prefs.auto) compile();
   }, SAVE_DELAY);
   scheduleOutline();
 }
 
-/** Saves the editor's text if it changed. */
-async function flush() {
+/** Saves the editor's text if it changed. False if it couldn't: callers must then leave the
+ *  editor as it is, since it holds the only copy of the edits. */
+async function flush(): Promise<boolean> {
   clearTimeout(saveTimer);
-  if (!dirty || !current) return;
+  while (saving || (dirty && current)) {
+    saving ??= save().finally(() => { saving = null; });
+    if (!(await saving)) return false;
+  }
+  return true;
+}
+
+async function save(): Promise<boolean> {
+  const path = current!;
   const text = editor.text;
   dirty = false;
   try {
-    stamp = await invoke<number>("write_file", { path: current, text });
-    $("editor-state").textContent = "Saved";
+    stamp = await invoke<number>("write_file", { path, text, base: loaded });
+    loaded = text;
+    setSaveProblem(null);
+    $("editor-state").textContent = dirty ? "Edited" : "Saved";
+    return true;
   } catch (e) {
     dirty = true;
+    const problem = String(e).startsWith("DISK_CONFLICT") ? "conflict" : "failed";
+    // Said once, not at every try.
+    if (problem === "failed" && saveProblem !== "failed") showError(`Your changes to ${path} couldn't be saved. They're still in the editor, and Bivio keeps trying.\n\n${e}`);
+    setSaveProblem(problem);
     $("editor-state").textContent = "Not saved";
-    showError(e);
+    return false;
   }
+}
+
+function setSaveProblem(problem: typeof saveProblem) {
+  saveProblem = problem;
+  $("conflict").classList.toggle("hidden", problem !== "conflict");
+}
+
+/** Ends a conflict by taking the disk version in (Undo brings the edits back). */
+async function useDiskVersion() {
+  if (!current) return;
+  try {
+    const file = await invoke<{ text: string; stamp: number }>("read_file", { path: current });
+    clearTimeout(saveTimer);
+    if (saving) await saving; // a retry under way would mark the file unsaved again
+    if (!saveProblem) return; // it went through: the disk has the edits now
+    stamp = file.stamp;
+    loaded = file.text;
+    editor.reload(file.text);
+    dirty = false;
+    setSaveProblem(null);
+    $("editor-state").textContent = "";
+    renderOutline();
+    if (prefs.auto) compile();
+  } catch (e) { showError(e); }
+}
+
+/** Ends a conflict by saving the edits beside the file, as "name-my-edits.tex", first. */
+async function keepBoth() {
+  if (!current) return;
+  const text = editor.text;
+  const [, stem, ext] = current.match(/^(.*?)(\.[^./]*)?$/)!;
+  try {
+    let copy = "";
+    for (let n = 1; !copy; n++) {
+      const path = `${stem}-my-edits${n > 1 ? ` ${n}` : ""}${ext ?? ""}`;
+      if (project?.files.some((f) => f.path.toLowerCase() === path.toLowerCase())) continue;
+      await invoke("create_entry", { path, folder: false });
+      copy = path;
+    }
+    await invoke("write_file", { path: copy, text });
+    await useDiskVersion();
+    await refreshFiles();
+    status(`Your edits are in ${copy}`, "ok");
+  } catch (e) { showError(e); }
 }
 
 /** Notices a change made by another program (another editor, an assistant) and takes it in. */
 async function watch() {
-  if (!project || !current || dirty) return;
+  if (!project || !current) return;
+  if (dirty) {
+    // A save that failed (a file another program held, a folder that went away): try again.
+    if (saveProblem && (await flush()) && prefs.auto) compile();
+    return;
+  }
   try {
     const now = await invoke<number | null>("file_stamp", { path: current });
     if (now !== null && now !== stamp) {
-      const file = await invoke<{ text: string; stamp: number }>("read_file", { path: current });
+      const path = current;
+      const file = await invoke<{ text: string; stamp: number }>("read_file", { path });
+      // Typed or switched files meanwhile: saving compares with the disk and finds the change.
+      if (dirty || saving || path !== current) return;
       stamp = file.stamp;
-      if (file.text !== editor.text && !dirty) {
+      loaded = file.text;
+      if (file.text !== editor.text) {
         editor.reload(file.text);
         renderOutline();
         if (prefs.auto) compile();
@@ -472,13 +568,16 @@ async function fillEngines() {
 
 async function compile(allowDownloads = false): Promise<Build | null> {
   if (!project?.main) return null;
+  if (!(await flush())) {
+    status("Not compiled: your latest edits aren't saved", "bad");
+    return null;
+  }
   if (building) {
     // A newer build supersedes the running one.
     buildAgain = true;
     invoke("cancel_build");
     return null;
   }
-  await flush();
   building = true;
   buildAgain = false;
   $("btn-stop").classList.remove("hidden");
@@ -486,7 +585,14 @@ async function compile(allowDownloads = false): Promise<Build | null> {
   status(allowDownloads ? "Downloading and compiling…" : "Compiling…", "busy");
   try {
     const editsBefore = editCount;
+    const session = sessionId;
     const result = await invoke<Build>("compile", { allowDownloads });
+    // Another project was opened, or another main document chosen: this result isn't theirs.
+    if (session !== sessionId) return null;
+    if (result.superseded) {
+      buildAgain = true;
+      return null;
+    }
     lastBuild = result;
     if (result.success && editCount === editsBefore) pdfStale = false;
     if (result.cancelled) {
@@ -494,7 +600,10 @@ async function compile(allowDownloads = false): Promise<Build | null> {
     } else if (result.success) {
       status(`${result.summary.replace(/\.$/, "")} · ${result.seconds.toFixed(1)} s`, result.issues.some((i) => i.severity === "warning") ? "" : "ok");
       hideStrip();
-      if (!viewing) await pdf.show(await invoke<ArrayBuffer>("pdf_bytes"));
+      if (!viewing) {
+        const bytes = await invoke<ArrayBuffer>("pdf_bytes");
+        if (session === sessionId && !viewing) await pdf.show(bytes);
+      }
     } else {
       status("Build failed", "bad");
       showStrip(result);
@@ -550,8 +659,7 @@ async function jumpTo(file: string, line: number) {
   const mainDir = project.main?.split("/").slice(0, -1).join("/");
   if (mainDir && !project.files.some((f) => f.path === rel)) rel = `${mainDir}/${rel}`;
   if (!project.files.some((f) => f.path === rel)) rel = project.files.find((f) => f.path.endsWith("/" + file) || f.path === file)?.path ?? rel;
-  if (rel !== current) await openFile(rel);
-  editor.goToLine(line);
+  if (await openFile(rel)) editor.goToLine(line);
 }
 
 // ── SyncTeX ───────────────────────────────────────────────────────────────────────────────
@@ -573,8 +681,7 @@ async function showInSource(page: number, x: number, y: number) {
   try {
     const spot = await invoke<{ path: string; line: number } | null>("sync_inverse", { page, x, y });
     if (!spot) return status("No source line for that spot.", "");
-    if (spot.path !== current) await openFile(spot.path);
-    editor.goToLine(spot.line);
+    if (await openFile(spot.path)) editor.goToLine(spot.line);
   } catch (e) {
     status(String(e), "");
   }
@@ -601,7 +708,7 @@ async function backToDocument() {
 
 async function exportPdf() {
   if (!project) return;
-  await flush();
+  if (!(await flush())) return status("Not exported: your latest edits aren't saved", "bad");
   if (!lastBuild?.success || dirty) await compile();
   if (!lastBuild?.success) return status("Export needs a successful build", "bad");
   try {
@@ -656,6 +763,8 @@ function wire() {
   $("btn-packages").onclick = () => packagePanel.toggle();
   $("btn-settings").onclick = showSettings;
   pdf.onDoubleClick(showInSource);
+  $("conflict-reload").onclick = useDiskVersion;
+  $("conflict-copy").onclick = keepBoth;
   $("btn-log").onclick = () => toggleLog();
   $("btn-log-close").onclick = () => toggleLog(false);
   $("strip-details").onclick = () => toggleLog(true);
@@ -744,8 +853,12 @@ function wire() {
     divider.onpointerup = () => { divider.onpointermove = null; };
   };
 
-  // Save before the window closes.
-  getCurrentWindow().onCloseRequested(async () => { await flush(); });
+  // Save before the window closes; if that fails, ask rather than lose the edits.
+  getCurrentWindow().onCloseRequested(async (e) => {
+    if (await flush()) return;
+    const quit = await ask(`Your latest edits to ${current} aren't saved. Quit without them?`, { title: "Bivio", kind: "warning", okLabel: "Quit without saving", cancelLabel: "Keep Bivio open" });
+    if (!quit) e.preventDefault();
+  });
   window.addEventListener("focus", () => { refreshFiles(); watch(); });
   setInterval(watch, WATCH_INTERVAL);
 }
@@ -783,6 +896,12 @@ async function selfTest(out: string) {
     report.syncInverseLine = editor.cursorLine;
   }
   report.syncOk = report.syncForward === true && Math.abs(Number(report.syncInverseLine) - headingLine) <= 1;
+  // Ctrl+Enter compiles and leaves the text alone.
+  const textBefore = editor.text, buildBefore = lastBuild;
+  document.querySelector(".cm-content")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: true, bubbles: true, cancelable: true }));
+  report.ctrlEnterCompiles = await until(() => building || lastBuild !== buildBefore, 5000);
+  report.ctrlEnterOk = report.ctrlEnterCompiles === true && editor.text === textBefore;
+  await until(() => !building, 60000);
   // Symbols: a hand-drawn arrow (a stroke and its head) should bring up a right arrow.
   const arrow = [[{ x: 10, y: 50 }, { x: 60, y: 50 }, { x: 110, y: 50 }], [{ x: 90, y: 35 }, { x: 110, y: 50 }, { x: 90, y: 65 }]];
   symbolPanel.toggle(true);
@@ -821,7 +940,7 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.syncOk && report.symbolsOk && report.packagesOk && report.settingsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.syncOk && report.ctrlEnterOk && report.symbolsOk && report.packagesOk && report.settingsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 
@@ -894,9 +1013,8 @@ function wireAgent() {
     selection: () => { const m = editor.view.state.selection.main; return { start: m.from, length: m.to - m.from }; },
     replaceInEditor: (changes) => editor.view.dispatch({ changes }),
     flush,
-    diskStamp: () => stamp,
+    saveProblem: () => saveProblem,
     open: async (path, create) => {
-      await flush();
       const info = await invoke<ProjectInfo>(create ? "create_project" : "open_project", { path });
       await show(info);
     },
@@ -906,7 +1024,7 @@ function wireAgent() {
     compile: () => compile(),
     move: (from, to) => renameTo(from, to),
     setEngine: async (engine) => { project = await invoke<ProjectInfo>("set_engine", { engine }); $<HTMLSelectElement>("sel-engine").value = engine; },
-    setMain: async (path) => { project = await invoke<ProjectInfo>("set_main", { path }); renderFiles(); },
+    setMain: (path) => chooseMain(path),
     zoom: (z) => (z === "fit" ? pdf.fit() : pdf.setZoom(z)),
     zoomState: () => pdf.zoomState,
     showLog: (show) => toggleLog(show),

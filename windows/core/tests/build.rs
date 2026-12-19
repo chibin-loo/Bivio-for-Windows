@@ -180,3 +180,26 @@ fn miktex_needs_the_users_choice_to_run_unsandboxed() {
     assert!(!r.success);
     assert_eq!(r.reason.unwrap().title, "MiKTeX can't run in Bivio's sandbox yet");
 }
+
+/// SyncTeX finds the project's files whether the engine ran in the sandbox (from the copy) or
+/// without it, as MiKTeX does when the user chooses.
+#[test]
+fn synctex_paths_lead_back_to_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = project::dunce_canonical(tmp.path()).unwrap();
+    let c = compiler(&top);
+    for engine in engines(&c) {
+        let root = top.join(format!("sync-{}", engine.id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nHello there.\n\\end{document}\n").unwrap();
+        let p = Project::open(&root, engine).unwrap();
+        let folders = BuildFolders::new(&top.join("builds"), &p.root);
+        let out = folders.fresh().unwrap();
+        let main = p.main.clone().unwrap();
+        let r = c.build(&BuildRequest { main: &main, project: &p.root, output: &out, engine, allow_downloads: true, timeout: Duration::from_secs(300), previous: None });
+        assert!(r.success, "{engine:?}: {}\n{}", r.summary, r.log);
+        let tex = synctex::SyncTex::load(&out.join("main.synctex.gz")).unwrap();
+        let sync = synctex::ProjectSync::new(tex, &c.source_root(engine, &p.root, &folders), "", &["main.tex".to_string()]);
+        assert_eq!(sync.forward("main.tex", 3).expect("line 3 is in the PDF").page, 1, "{engine:?}");
+    }
+}

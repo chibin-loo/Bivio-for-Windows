@@ -27,10 +27,11 @@ export interface AgentContext {
   editorText(): string;
   selection(): { start: number; length: number };
   replaceInEditor(changes: { from: number; to: number; insert: string }[]): void;
-  flush(): Promise<void>;
-  diskStamp(): number;
+  flush(): Promise<boolean>;
+  /** Why the last flush returned false. */
+  saveProblem(): "conflict" | "failed" | null;
   open(path: string, create: boolean): Promise<void>;
-  openFile(path: string): Promise<void>;
+  openFile(path: string): Promise<boolean>;
   viewPdf(path: string): Promise<void>;
   refresh(): Promise<void>;
   compile(): Promise<AgentBuild | null>;
@@ -107,6 +108,7 @@ async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
     if (/outside the project|isn't a path inside|Project data/i.test(m)) fail("OUTSIDE_PROJECT", m);
     if (/isn't UTF-8|too large to edit/i.test(m)) fail("NOT_TEXT", m);
     if (/No such file|cannot find|not found|no longer there/i.test(m)) fail("NOT_FOUND", m);
+    if (m.startsWith("DISK_CONFLICT")) fail("DISK_CONFLICT", m.replace(/^DISK_CONFLICT: /, ""));
     if (/already there/i.test(m)) fail("ALREADY_EXISTS", m);
     fail("APP_ERROR", m);
     throw e;
@@ -143,8 +145,20 @@ async function state(ctx: AgentContext) {
   };
 }
 
+/** Saves the open file, or fails: what comes next would lose the user's edits or miss them. */
+async function saved(ctx: AgentContext) {
+  if (await ctx.flush()) return;
+  if (ctx.saveProblem() === "conflict") fail("DISK_CONFLICT", "The open file was changed on disk by another program since it was opened; saving would overwrite that change. The user can choose in Bivio which version to keep.");
+  fail("SAVE_FAILED", "The open file's latest edits couldn't be saved, so nothing else was done.");
+}
+
+async function openInEditor(ctx: AgentContext, path: string) {
+  await saved(ctx);
+  if (!(await ctx.openFile(path))) fail("APP_ERROR", "The file couldn't be opened.");
+}
+
 async function compileNow(ctx: AgentContext) {
-  await ctx.flush();
+  await saved(ctx);
   while (ctx.building()) await new Promise((r) => setTimeout(r, 50));
   return ctx.compile();
 }
@@ -165,6 +179,7 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       return state(ctx);
     case "open_project":
     case "create_project":
+      if (ctx.project()) await saved(ctx);
       await ctx.open(String(params.path ?? ""), method === "create_project");
       return state(ctx);
     case "list_files": {
@@ -179,7 +194,7 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
     case "open_file": {
       const path = relative(ctx, params.path);
       if (/\.pdf$/i.test(path)) await ctx.viewPdf(path);
-      else if (TEXT.test(path)) await ctx.openFile(path);
+      else if (TEXT.test(path)) await openInEditor(ctx, path);
       else fail("NOT_TEXT", "Only source files and PDFs open in the app.");
       return { path };
     }
@@ -195,14 +210,12 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       for (const e of [...sorted].reverse()) next = next.slice(0, e.from) + e.insert + next.slice(e.to);
       if (new TextEncoder().encode(next).length > MAX_SOURCE_BYTES) fail("TOO_LARGE", "The result would be larger than 2 MB.");
       if (source === "editor") ctx.replaceInEditor(sorted);
-      else await call("write_file", { path, text: next });
+      else await call("write_file", { path, text: next, base: text });
       return { path, sha256: await sha(next), source, dirty: source === "editor" ? ctx.dirty() : false };
     }
     case "save_file": {
       const path = ctx.current() ?? fail("NO_FILE", "No file is open.");
-      const now = await call<number | null>("file_stamp", { path });
-      if (ctx.dirty() && now !== null && now !== ctx.diskStamp()) fail("DISK_CONFLICT", "The file was changed on disk by another program since it was opened; saving would overwrite that change.");
-      await ctx.flush();
+      await saved(ctx);
       return { path, saved: true };
     }
     case "create_file": {
@@ -230,6 +243,7 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       return { path: await call<string>("export_pdf", {}) };
     }
     case "rename_file": {
+      await saved(ctx);
       const path = relative(ctx, params.path);
       const name = String(params.new_name ?? "");
       if (!name || /[\\/]/.test(name)) fail("INVALID_ARGUMENT", "new_name is a file name, without folders.");
@@ -280,7 +294,7 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       const height = ctx.pageHeight(page) ?? fail("NOT_FOUND", "That page isn't in the PDF.");
       const spot = await invoke<{ path: string; line: number } | null>("sync_inverse", { page, x: Number(params.x), y: height - Number(params.y) });
       if (!spot) fail("NOT_FOUND", "No source line for that point.");
-      if (spot!.path !== ctx.current()) await ctx.openFile(spot!.path);
+      if (spot!.path !== ctx.current()) await openInEditor(ctx, spot!.path);
       ctx.goToLine(spot!.line);
       return { path: spot!.path, line: spot!.line };
     }

@@ -159,18 +159,53 @@ impl Project {
         out
     }
 
+    /// A file's text with "\n" line endings, whatever the file uses: the editor works in those, and
+    /// [`Project::write_text`] puts the file's own back.
     pub fn read_text(&self, rel: &str) -> io::Result<String> {
         let path = self.resolve(rel)?;
         if fs::metadata(&path)?.len() > MAX_TEXT_BYTES {
             return Err(err(io::ErrorKind::InvalidData, "This file is too large to edit as text."));
         }
         let bytes = fs::read(&path)?;
-        String::from_utf8(bytes).map_err(|_| err(io::ErrorKind::InvalidData, "This file isn't UTF-8 text."))
+        String::from_utf8(bytes).map(|t| unix_lines(&t)).map_err(|_| err(io::ErrorKind::InvalidData, "This file isn't UTF-8 text."))
     }
 
-    pub fn write_text(&self, rel: &str, text: &str) -> io::Result<u64> {
+    /// Saves text, keeping the line endings the file already uses. With `base` (the text as it was
+    /// last read or saved), refuses with a message starting DISK_CONFLICT when another program has
+    /// changed the file since. The version it replaces is kept in .bivio/backups, as on macOS.
+    pub fn write_text(&self, rel: &str, text: &str, base: Option<&str>) -> io::Result<u64> {
         let path = self.resolve(rel)?;
-        write_atomic(&path, text.as_bytes())?;
+        let disk = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let Some(disk) = disk else {
+            write_atomic(&path, text.as_bytes())?;
+            return Ok(stamp(&path).unwrap_or(0));
+        };
+        let old = String::from_utf8(disk.clone()).ok();
+        let old_lines = old.as_deref().map(unix_lines);
+        let new_lines = unix_lines(text);
+        if let Some(base) = base {
+            let theirs = old_lines.as_deref();
+            if theirs != Some(unix_lines(base).as_str()) && theirs != Some(new_lines.as_str()) {
+                return Err(err(io::ErrorKind::Other, "DISK_CONFLICT: Another program changed this file since it was opened; saving would overwrite that change."));
+            }
+        }
+        let bytes = match old.as_deref().and_then(line_ending) {
+            Some("\r\n") => new_lines.replace('\n', "\r\n"),
+            Some(_) => new_lines,
+            None => text.to_string(),
+        };
+        if bytes.as_bytes() != disk.as_slice() {
+            // Best effort: a backup that can't be written must not stop the save itself.
+            let backup = self.root.join(".bivio").join("backups").join(path.strip_prefix(&self.root).unwrap_or(&path));
+            if let Some(dir) = backup.parent() {
+                let _ = fs::create_dir_all(dir).and_then(|_| fs::write(&backup, &disk));
+            }
+            write_atomic(&path, bytes.as_bytes())?;
+        }
         Ok(stamp(&path).unwrap_or(0))
     }
 
@@ -256,6 +291,22 @@ impl Project {
         }
         self.main = Some(path);
         self.save_manifest()
+    }
+}
+
+/// Text with every line ending as "\n" (as the editor reads it).
+fn unix_lines(text: &str) -> String {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_string() }
+}
+
+/// The line ending most of a text's lines use, None for a text of one line.
+fn line_ending(text: &str) -> Option<&'static str> {
+    let all = text.matches('\n').count();
+    let windows = text.matches("\r\n").count();
+    match all {
+        0 => None,
+        _ if windows * 2 > all => Some("\r\n"),
+        _ => Some("\n"),
     }
 }
 

@@ -2,11 +2,24 @@
 // swaps in, keeping the scroll position, so the preview doesn't flash while you type.
 
 import * as pdfjs from "pdfjs-dist";
+import type { RenderTask } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 export interface Box { x: number; y: number; w: number; h: number }
+
+/** Waits for `work`, but no longer than until the window is hidden (minimized): pdf.js draws in
+ *  animation frames, which stop then, so it would wait until the window is shown again. */
+function whileVisible(work: Promise<void>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const check = () => { if (document.hidden) finish(resolve); };
+    const finish = (then: () => void) => { document.removeEventListener("visibilitychange", check); then(); };
+    document.addEventListener("visibilitychange", check);
+    work.then(() => finish(resolve), (e) => finish(() => reject(e)));
+    check();
+  });
+}
 
 export class PdfView {
   /** CSS pixels per PDF point, per page (index 0 is page 1). */
@@ -16,6 +29,7 @@ export class PdfView {
   private zoom = 1; // relative to fit-width
   private data: Uint8Array | null = null;
   private renderId = 0;
+  private drawing: RenderTask | null = null;
   private resizeTimer = 0;
 
   constructor(private scroller: HTMLElement, private pages: HTMLElement, private empty: HTMLElement, private badge?: HTMLElement) {
@@ -30,13 +44,22 @@ export class PdfView {
     return this.data !== null;
   }
 
+  /** Shows a PDF. Done when it's drawn, or, in a hidden window, when its pages are measured: it is
+   *  drawn once the window shows again. */
   async show(bytes: ArrayBuffer | Uint8Array) {
     this.data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    await this.rerender();
+    let measured = () => {};
+    const ready = new Promise<void>((r) => { measured = r; });
+    const drawn = this.rerender(measured);
+    await Promise.race([ready, drawn]);
+    await whileVisible(drawn);
   }
 
   clear() {
+    this.stopDrawing();
     this.data = null;
+    this.heights = [];
+    this.scales = [];
     this.pages.replaceChildren();
     if (this.badge) this.badge.textContent = "";
     this.empty.classList.remove("hidden");
@@ -139,9 +162,17 @@ export class PdfView {
     return true;
   }
 
-  private async rerender() {
+  /** Gives up on the drawing under way, if any: it must not appear over what comes next. */
+  private stopDrawing() {
+    this.renderId++;
+    this.drawing?.cancel();
+    this.drawing = null;
+  }
+
+  private async rerender(measured: () => void = () => {}) {
     if (!this.data) return;
-    const id = ++this.renderId;
+    this.stopDrawing();
+    const id = this.renderId;
     // pdf.js takes ownership of the buffer it's given, so hand it a copy.
     const task = pdfjs.getDocument({ data: this.data.slice() });
     const doc = await task.promise;
@@ -151,6 +182,10 @@ export class PdfView {
       const holder = document.createElement("div");
       const scales: number[] = [];
       const heights: number[] = [];
+      for (let n = 1; n <= doc.numPages; n++) heights.push((await doc.getPage(n)).getViewport({ scale: 1 }).height);
+      if (id !== this.renderId) return;
+      this.heights = heights;
+      measured();
       const ratioY = this.scroller.scrollHeight > this.scroller.clientHeight ? this.scroller.scrollTop / (this.scroller.scrollHeight - this.scroller.clientHeight) : 0;
       const scrollLeft = this.scroller.scrollLeft;
       for (let n = 1; n <= doc.numPages; n++) {
@@ -166,7 +201,13 @@ export class PdfView {
         canvas.style.height = `${Math.floor(viewport.height / ratio)}px`;
         canvas.className = "pdf-page";
         canvas.setAttribute("aria-label", `Page ${n} of ${doc.numPages}`);
-        await page.render({ canvas, viewport }).promise;
+        this.drawing = page.render({ canvas, viewport });
+        try {
+          await this.drawing.promise;
+        } catch (e) {
+          if (id !== this.renderId) return; // cancelled for a newer one
+          throw e;
+        }
         if (id !== this.renderId) return;
         // Each page sits in a box that highlights are positioned in.
         const wrap = document.createElement("div");
@@ -175,11 +216,9 @@ export class PdfView {
         wrap.appendChild(canvas);
         holder.appendChild(wrap);
         scales.push(scale);
-        heights.push(base.height);
       }
       this.pages.replaceChildren(...Array.from(holder.childNodes));
       this.scales = scales;
-      this.heights = heights;
       this.updateBadge();
       this.empty.classList.add("hidden");
       const max = this.scroller.scrollHeight - this.scroller.clientHeight;
