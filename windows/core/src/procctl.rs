@@ -23,11 +23,19 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default)]
 pub struct Jail {
     /// Names the AppContainer. Runs with the same name share what was granted to it.
+    ///
+    /// `readable` and `writable` are granted to this container alone. `executables`, `visible` and
+    /// the `shared_` folders are the same for every project, so they're granted once to all of
+    /// Bivio's builds (a capability each build carries) instead of once more for each project.
     pub name: String,
     /// Folders (or files) the run may read.
     pub readable: Vec<PathBuf>,
     /// Folders the run may create, change and delete files in (and read).
     pub writable: Vec<PathBuf>,
+    /// Folders every build may read: a TeX installation.
+    pub shared_readable: Vec<PathBuf>,
+    /// Folders every build may change: the package cache.
+    pub shared_writable: Vec<PathBuf>,
     /// Programs the run may start, as files.
     pub executables: Vec<PathBuf>,
     /// Folders whose existence the run may see, but not what is in them. Windows' known-folder
@@ -255,6 +263,112 @@ mod imp {
         }
     }
 
+    /// The capability all of Bivio's builds carry, for what they share. Its SID comes from its name,
+    /// so it is the same every time and needs no registering.
+    struct SharedCapability {
+        sid: PSID,
+    }
+    impl Drop for SharedCapability {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.sid as HLOCAL);
+            }
+        }
+    }
+    impl SharedCapability {
+        fn open() -> io::Result<SharedCapability> {
+            let name = wide("bivioTexBuild");
+            let (mut groups, mut sids): (*mut PSID, *mut PSID) = (null_mut(), null_mut());
+            let (mut group_count, mut count) = (0u32, 0u32);
+            unsafe {
+                if DeriveCapabilitySidsFromName(name.as_ptr(), &mut groups, &mut group_count, &mut sids, &mut count) == 0 {
+                    return Err(last());
+                }
+                for i in 0..group_count as usize {
+                    LocalFree(*groups.add(i) as HLOCAL);
+                }
+                LocalFree(groups as HLOCAL);
+                let sid = if count > 0 { *sids } else { null_mut() };
+                for i in 1..count as usize {
+                    LocalFree(*sids.add(i) as HLOCAL);
+                }
+                LocalFree(sids as HLOCAL);
+                if sid.is_null() {
+                    return Err(io::Error::other("The sandbox's shared permission couldn't be made."));
+                }
+                Ok(SharedCapability { sid })
+            }
+        }
+    }
+
+    /// Takes every access entry for `sids` off a file or folder. Nothing else in its list changes.
+    unsafe fn revoke(path: &Path, sids: &[PSID]) -> io::Result<()> {
+        let p = wide(path);
+        let mut entries: Vec<EXPLICIT_ACCESS_W> = Vec::new();
+        for sid in sids.iter().copied().filter(|s| has_grant(&p, *s, 0)) {
+            entries.push(EXPLICIT_ACCESS_W {
+                grfAccessPermissions: 0,
+                grfAccessMode: REVOKE_ACCESS,
+                grfInheritance: 0,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_UNKNOWN,
+                    ptstrName: sid as *mut u16,
+                },
+            });
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut dacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let err = GetNamedSecurityInfoW(p.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd);
+        if err != 0 {
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        let mut updated: *mut ACL = null_mut();
+        let mut err = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dacl, &mut updated);
+        if err == 0 {
+            err = SetNamedSecurityInfoW(p.as_ptr() as *const u16, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), updated, null());
+            LocalFree(updated as HLOCAL);
+        }
+        LocalFree(sd as HLOCAL);
+        if err != 0 { Err(io::Error::from_raw_os_error(err as i32)) } else { Ok(()) }
+    }
+
+    pub fn forget_containers(prefix: &str, shared: &[PathBuf]) {
+        let Some(packages) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Packages")) else { return };
+        // Windows keeps a folder there for each container, with its name in lower case.
+        let names: Vec<String> = std::fs::read_dir(packages)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.to_lowercase().starts_with(&prefix.to_lowercase()))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let _one_at_a_time = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
+        let containers: Vec<Container> = names
+            .iter()
+            .filter_map(|n| {
+                let mut sid: PSID = null_mut();
+                let hr = unsafe { DeriveAppContainerSidFromAppContainerName(wide(n).as_ptr(), &mut sid) };
+                (hr >= 0).then_some(Container { sid })
+            })
+            .collect();
+        let sids: Vec<PSID> = containers.iter().map(|c| c.sid).collect();
+        for path in shared.iter().filter(|p| p.exists()) {
+            let _ = unsafe { revoke(path, &sids) };
+        }
+        for n in &names {
+            unsafe { DeleteAppContainerProfile(wide(n).as_ptr()) };
+        }
+    }
+
     /// Does `path`'s access list already give `sid` at least `mask`?
     unsafe fn has_grant(path: &[u16], sid: PSID, mask: u32) -> bool {
         let mut dacl: *mut ACL = null_mut();
@@ -396,25 +510,30 @@ mod imp {
             Some(j) => {
                 let _one_at_a_time = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
                 let c = Container::open(&j.name)?;
+                let shared = SharedCapability::open()?;
                 // Read grants are best effort: a folder the user may not change (an installation
                 // in Program Files) is often readable by every app container already, and a
                 // grant that fails only leaves the jail with less. Write grants are to Bivio's
                 // own folders and must work.
-                for p in j.executables.iter().chain(&j.readable) {
-                    let _ = grant(p, c.sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
+                let readable = j.readable.iter().map(|p| (p, c.sid)).chain(j.executables.iter().chain(&j.shared_readable).map(|p| (p, shared.sid)));
+                for (p, sid) in readable {
+                    let _ = grant(p, sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
                 }
                 for p in &j.visible {
-                    let _ = grant_with(p, c.sid, SEE_ONLY, false);
+                    let _ = grant_with(p, shared.sid, SEE_ONLY, false);
                 }
-                for p in &j.writable {
-                    grant(p, c.sid, FILE_ALL_ACCESS).map_err(|e| io::Error::new(e.kind(), format!("Bivio's build sandbox couldn't be given its folder {}: {e}", p.display())))?;
+                for (p, sid) in j.writable.iter().map(|p| (p, c.sid)).chain(j.shared_writable.iter().map(|p| (p, shared.sid))) {
+                    grant(p, sid, FILE_ALL_ACCESS).map_err(|e| io::Error::new(e.kind(), format!("Bivio's build sandbox couldn't be given its folder {}: {e}", p.display())))?;
                 }
-                Some(c)
+                Some((c, shared))
             }
             None => None,
         };
         let mut internet = [0u8; SECURITY_MAX_SID_SIZE as usize];
         let mut capabilities: Vec<SID_AND_ATTRIBUTES> = Vec::new();
+        if let Some((_, shared)) = &container {
+            capabilities.push(SID_AND_ATTRIBUTES { Sid: shared.sid, Attributes: 4 /* SE_GROUP_ENABLED */ });
+        }
         if spec.jail.map(|j| j.network).unwrap_or(false) {
             let mut size = internet.len() as u32;
             if unsafe { CreateWellKnownSid(WinCapabilityInternetClientSid, null_mut(), internet.as_mut_ptr() as PSID, &mut size) } == 0 {
@@ -422,7 +541,7 @@ mod imp {
             }
             capabilities.push(SID_AND_ATTRIBUTES { Sid: internet.as_mut_ptr() as PSID, Attributes: 4 /* SE_GROUP_ENABLED */ });
         }
-        let security = container.as_ref().map(|c| SECURITY_CAPABILITIES {
+        let security = container.as_ref().map(|(c, _)| SECURITY_CAPABILITIES {
             AppContainerSid: c.sid,
             Capabilities: if capabilities.is_empty() { null_mut() } else { capabilities.as_mut_ptr() },
             CapabilityCount: capabilities.len() as u32,
@@ -570,6 +689,16 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::command_line;
+
+/// Removes the containers whose names start with `prefix`, with any permissions they were given on
+/// the `shared` files and folders. Windows keeps a container for each project ever built until it
+/// is told not to; the next build makes its own again. Not while a build runs.
+pub fn forget_containers(prefix: &str, shared: &[PathBuf]) {
+    #[cfg(windows)]
+    imp::forget_containers(prefix, shared);
+    #[cfg(not(windows))]
+    let _ = (prefix, shared);
+}
 
 /// Lets every app container read `tree` (inherited by everything in it) and see the names in each
 /// folder above it, as Windows does for Program Files. TeX Live's path library has to list the

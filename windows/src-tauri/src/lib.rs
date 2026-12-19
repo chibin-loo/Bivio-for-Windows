@@ -14,7 +14,7 @@ use tauri::{Emitter, Manager, State};
 
 struct AppState {
     project: Mutex<Option<Project>>,
-    compiler: Compiler,
+    compiler: Arc<Compiler>,
     builds_root: PathBuf,
     /// The current project's last successful build. Locked after `project` when both are held.
     last_good: Mutex<Option<GoodBuild>>,
@@ -25,7 +25,8 @@ struct AppState {
     generation: AtomicU64,
     /// Counts projects opened: a build that outlives its project is thrown away.
     session: AtomicU64,
-    /// False while the bundled package cache is being copied into place on first launch.
+    /// False at startup while old sandboxes are cleared away and, on first launch, the bundled
+    /// package cache is copied into place.
     cache_ready: Arc<(Mutex<bool>, Condvar)>,
     resources: PathBuf,
     /// App settings that live outside the window (settings.json in the app's config folder).
@@ -112,10 +113,6 @@ fn info(p: &Project) -> ProjectInfo {
     }
 }
 
-fn default_engine(c: &Compiler) -> Engine {
-    default_engine_with(c, None)
-}
-
 /// The compiler for projects that haven't chosen one: the one picked in Settings if it's
 /// installed, else the built-in one, else the first TeX Live engine.
 fn default_engine_with(c: &Compiler, chosen: Option<Engine>) -> Engine {
@@ -183,7 +180,7 @@ fn open_sample(app: tauri::AppHandle, state: State<AppState>) -> Res<ProjectInfo
         n += 1;
     }
     bivio_core::copy_tree(&source, &dest).map_err(e)?;
-    let p = Project::open(&dest, default_engine(&state.compiler)).map_err(e)?;
+    let p = Project::open(&dest, default_engine_with(&state.compiler, chosen_default(&state))).map_err(e)?;
     Ok(install(&state, p))
 }
 
@@ -308,7 +305,7 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
         let main_dir = p.relative(main.parent().unwrap_or(&p.root));
         (p.root.clone(), main, main_dir, p.engine, state.session.load(Ordering::SeqCst))
     };
-    // Wait for the first-launch copy of the package cache.
+    // Wait for the startup work: clearing old sandboxes, the first launch's copy of the cache.
     {
         let (lock, cv) = &*state.cache_ready;
         let mut ready = lock.lock().unwrap();
@@ -696,36 +693,38 @@ pub fn run() {
             let resources = app.path().resource_dir().unwrap_or_default();
             let data = app.path().app_local_data_dir()?;
             let cache = data.join("TeXCache");
-            let ready = Arc::new((Mutex::new(true), Condvar::new()));
+            let compiler = Arc::new(Compiler {
+                tectonic: find_tectonic(&resources),
+                cache: cache.clone(),
+                texlive: TexLive::find(),
+                texlive_data: data.join("TeXLive"),
+                cancel: CancelHandle::default(),
+                sandbox: true,
+                miktex_unsandboxed: false,
+            });
+            // Builds wait for this: clearing away old sandboxes, and the first launch's copy.
+            let ready = Arc::new((Mutex::new(false), Condvar::new()));
             // First launch: copy the package cache that ships with the app, so ordinary documents
             // compile offline from the start. Copied to a side folder, then renamed into place.
             let seed = resources.join("TeXCache");
             let empty = std::fs::read_dir(&cache).map(|mut d| d.next().is_none()).unwrap_or(true);
-            if seed.is_dir() && empty {
-                *ready.0.lock().unwrap() = false;
-                let ready = ready.clone();
-                let cache = cache.clone();
+            {
+                let (ready, compiler) = (ready.clone(), compiler.clone());
                 std::thread::spawn(move || {
-                    let staging = cache.with_extension("seeding");
-                    let _ = std::fs::remove_dir_all(&staging);
-                    if bivio_core::copy_tree(&seed, &staging).is_ok() {
-                        let _ = std::fs::remove_dir_all(&cache);
-                        let _ = std::fs::rename(&staging, &cache);
+                    compiler.forget_old_sandboxes();
+                    if seed.is_dir() && empty {
+                        let staging = cache.with_extension("seeding");
+                        let _ = std::fs::remove_dir_all(&staging);
+                        if bivio_core::copy_tree(&seed, &staging).is_ok() {
+                            let _ = std::fs::remove_dir_all(&cache);
+                            let _ = std::fs::rename(&staging, &cache);
+                        }
                     }
                     *ready.0.lock().unwrap() = true;
                     ready.1.notify_all();
                 });
             }
             let startup_path = std::env::args().skip(1).find(|a| !a.starts_with('-')).or_else(|| std::env::var("BIVIO_OPEN").ok());
-            let compiler = Compiler {
-                tectonic: find_tectonic(&resources),
-                cache,
-                texlive: TexLive::find(),
-                texlive_data: data.join("TeXLive"),
-                cancel: CancelHandle::default(),
-                sandbox: true,
-                miktex_unsandboxed: false,
-            };
             app.manage(bridge::Pending::default());
             bridge::start(app.handle().clone());
             app.manage(AppState {

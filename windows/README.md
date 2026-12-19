@@ -53,7 +53,7 @@ On Windows every build runs in an **AppContainer**, Windows' own app sandbox (`c
 - It reads a copy of the project that Bivio keeps in its own folder and syncs before each build. The user's own files never get new permissions.
 - It writes only that build's output folder, the package cache (built-in compiler) and a private TeX cache for the project (TeX Live, MiKTeX).
 - It reaches the network only for a build after a click on **Download**.
-- Each project has its own container, so one project's build can't read another's.
+- Each project has its own container, so one project's build can't read another's. What every project needs (Tectonic, the package cache, the TeX installation) is granted once, to a capability all of Bivio's builds carry, so permissions don't pile up with each project; containers left by earlier runs are removed when Bivio starts.
 - The build runs in a Job Object: Stop, the time limit and quitting end everything it started. It also has processor and memory limits, and no clipboard or window access.
 
 The tests in `core/tests/jail.rs` check this with plain Windows programs (`cmd`, `curl`); `core/tests/build.rs` repeats the macOS attack for each engine.

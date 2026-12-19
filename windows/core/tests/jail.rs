@@ -43,9 +43,7 @@ fn a_jailed_program_reads_and_writes_only_what_it_was_given() {
         name: format!("Bivio.Test.{}", std::process::id()),
         readable: vec![inside.clone()],
         writable: vec![out.clone()],
-        executables: vec![],
-        visible: vec![],
-        network: false,
+        ..Default::default()
     };
     let secret = outside.join("secret.txt").to_string_lossy().into_owned();
 
@@ -150,11 +148,11 @@ fn texlive_engine_starts_in_the_jail() {
     let pdflatex = tl.tool("pdflatex").unwrap();
     let jail = Jail {
         name: format!("Bivio.TestTL.{}", std::process::id()),
-        readable: std::iter::once(tl.root()).chain(tl.support_folders()).collect(),
+        shared_readable: std::iter::once(tl.root()).chain(tl.support_folders()).collect(),
         writable: vec![tmp.path().to_path_buf()],
         executables: vec![pdflatex.clone()],
         visible: vec![PathBuf::from(std::env::var("APPDATA").unwrap())],
-        network: false,
+        ..Default::default()
     };
     eprintln!("root {} support {:?}", tl.root().display(), tl.support_folders());
     // What sandboxed apps may do with the folders above an installation, by default.
@@ -189,4 +187,44 @@ fn texlive_engine_starts_in_the_jail() {
         eprintln!("after allowing: exit {} output: {}", procctl::describe_exit(code), output);
     }
     assert_eq!(code, 0, "pdflatex --version failed in the jail");
+}
+
+/// What all projects share is granted once, however many projects there are, and a container and
+/// its own permissions go away when it's forgotten.
+#[test]
+fn projects_share_one_permission_and_leave_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log.txt");
+    let cmd = system32("cmd.exe");
+    let (shared, own) = (tmp.path().join("shared"), tmp.path().join("own"));
+    for d in [&shared, &own] {
+        fs::create_dir_all(d).unwrap();
+        fs::write(d.join("a.txt"), "WBREAD").unwrap();
+    }
+    let entries = |p: &Path| String::from_utf8_lossy(&std::process::Command::new("icacls").arg(p).output().unwrap().stdout).lines().filter(|l| l.contains(":(")).count();
+    let prefix = format!("Bivio.TestForget.{}.", std::process::id());
+    let jail = |n: &str| Jail { name: format!("{prefix}{n}"), readable: vec![own.clone()], shared_readable: vec![shared.clone()], ..Default::default() };
+    let profiles = || {
+        let packages = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Packages");
+        fs::read_dir(packages).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().to_lowercase().starts_with(&prefix.to_lowercase())).count()
+    };
+    let (shared_before, own_before) = (entries(&shared), entries(&own));
+    for n in ["one", "two", "three"] {
+        for d in [&shared, &own] {
+            let r = run(&cmd, &["/d", "/c", "type", &d.join("a.txt").to_string_lossy()], &own, Some(&jail(n)), &log);
+            assert!(r.ok && r.output.contains("WBREAD"), "{n} couldn't read {}: {}", d.display(), r.output);
+        }
+    }
+    assert_eq!(entries(&shared), shared_before + 1, "the shared folder should have one permission for every project");
+    assert_eq!(entries(&own), own_before + 3);
+    assert_eq!(profiles(), 3);
+
+    procctl::forget_containers(&prefix, &[own.clone()]);
+    assert_eq!(profiles(), 0, "the containers should be gone");
+    assert_eq!(entries(&own), own_before, "their permissions should be gone");
+    // The next build makes its container again.
+    let r = run(&cmd, &["/d", "/c", "type", &own.join("a.txt").to_string_lossy()], &own, Some(&jail("one")), &log);
+    assert!(r.ok && r.output.contains("WBREAD"), "{}", r.output);
+    procctl::forget_containers(&prefix, &[own.clone()]);
 }

@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 pub const PROCESSOR_TIME_MARGIN: u64 = 60;
 const CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// Each project builds in an app container of its own, named by this and the project's path.
+const CONTAINER_PREFIX: &str = "Bivio.TeX.";
 /// Memory cap for one build's processes (Windows job limit).
 const MEMORY_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -307,6 +309,21 @@ impl Compiler {
         self.sandbox && procctl::JAIL_SUPPORTED && !(miktex && self.miktex_unsandboxed)
     }
 
+    /// Clears away the sandboxes of earlier runs, and the permissions older versions of Bivio gave
+    /// each of them on folders that all projects share. Before any build starts.
+    pub fn forget_old_sandboxes(&self) {
+        let mut shared: Vec<PathBuf> = vec![self.cache.clone()];
+        shared.extend(self.tectonic.clone());
+        shared.extend(std::env::var_os("APPDATA").map(PathBuf::from));
+        shared.extend(tectonic_config_folder());
+        if let Some(t) = &self.texlive {
+            shared.push(t.root());
+            shared.extend(t.support_folders());
+            shared.extend(["latexmk", "pdflatex", "lualatex", "xelatex"].iter().filter_map(|n| t.tool(n)));
+        }
+        procctl::forget_containers(CONTAINER_PREFIX, &shared);
+    }
+
     /// The folder a build with this engine reads the project from, which SyncTeX's paths name: the
     /// sandbox's copy, or the project itself when the engine runs without the sandbox.
     pub fn source_root(&self, engine: Engine, project: &Path, folders: &BuildFolders) -> PathBuf {
@@ -342,6 +359,7 @@ impl Compiler {
         // What the sandbox may read and write besides the project copy and the output folder.
         let mut extra_readable: Vec<PathBuf> = Vec::new();
         let mut extra_writable: Vec<PathBuf> = Vec::new();
+        let mut shared_writable: Vec<PathBuf> = Vec::new();
         // Without latexmk the engine runs again while LaTeX asks for it (up to three runs).
         let mut rerun_engine = false;
         let mirror = req.output.parent().unwrap_or(req.output).join("source");
@@ -405,7 +423,7 @@ impl Compiler {
             // Tectonic reads its optional settings (%APPDATA%\TectonicProject\Tectonic) on every
             // run, and writes formats and downloaded packages to its cache (as on macOS).
             extra_readable.extend(tectonic_config_folder().filter(|p| p.is_dir()));
-            extra_writable.push(self.cache.clone());
+            shared_writable.push(self.cache.clone());
         } else {
             let tool = self.texlive.as_ref().and_then(|t| req.engine.program().and_then(|p| t.tool(p)));
             let (Some(texlive), Some(engine_tool)) = (self.texlive.as_ref(), tool) else {
@@ -465,8 +483,10 @@ impl Compiler {
         }
 
         let jail = jailed.then(|| procctl::Jail {
-            name: format!("Bivio.TeX.{}", path_key(req.project)),
-            readable: std::iter::once(mirror.clone()).chain(extra_readable.iter().cloned()).collect(),
+            name: format!("{CONTAINER_PREFIX}{}", path_key(req.project)),
+            readable: vec![mirror.clone()],
+            shared_readable: extra_readable.clone(),
+            shared_writable: shared_writable.clone(),
             // Windows' known-folder lookup checks %APPDATA% exists (see Jail::visible).
             visible: std::env::var_os("APPDATA").map(PathBuf::from).into_iter().collect(),
             writable: std::iter::once(req.output.to_path_buf()).chain(extra_writable.iter().cloned()).collect(),
