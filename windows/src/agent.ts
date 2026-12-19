@@ -44,6 +44,7 @@ export interface AgentContext {
   flash(page: number, boxes: Box[]): void;
   goToLine(line: number): void;
   showSymbols(show: boolean): void;
+  showPackages(show: boolean): void;
 }
 interface Box { x: number; y: number; w: number; h: number }
 
@@ -299,12 +300,19 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       ctx.replaceInEditor([{ from, to, insert: wrap ? `$${s.command}$` : s.command }]);
       return { path, inserted: wrap ? `$${s.command}$` : s.command, imports: imports(s), sha256: await sha(ctx.editorText()) };
     }
+    case "search_packages": {
+      const limit = Math.min(Math.max(Number(params.limit ?? 20), 1), 100);
+      return invoke("search_packages", { query: String(params.query ?? ""), topic: params.topic ?? null, limit });
+    }
+    case "get_package":
+      try { return await invoke("get_package", { name: String(params.name ?? "") }); } catch (e) { return fail("NOT_FOUND", String(e).replace(/^NOT_FOUND: /, "")); }
     case "reveal_file":
       await call("reveal", { path: relative(ctx, params.path) });
       return { revealed: true };
     case "activate_view": {
       if (params.view === "symbols") ctx.showSymbols(true);
-      else if (params.view === "editor") ctx.showSymbols(false);
+      else if (params.view === "packages") { ctx.showSymbols(false); ctx.showPackages(true); }
+      else if (params.view === "editor") { ctx.showSymbols(false); ctx.showPackages(false); }
       else fail("UNSUPPORTED", `The ${params.view} view isn't in Bivio for Windows yet.`);
       return { view: params.view };
     }

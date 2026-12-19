@@ -122,7 +122,7 @@ input.new-entry { width: 100%; font: inherit; padding: 3px 6px; border: 1px soli
 #log-issues li[onclick], #log-issues li:hover { cursor: pointer; background: #faf7ee; }
 #log-text { flex: 1; overflow: auto; margin: 0; padding: 10px 12px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; white-space: pre-wrap; }
 
-#symbols {
+#symbols, #packages {
   position: fixed; top: 52px; right: 12px; width: 320px; max-height: calc(100% - 64px); z-index: 16; background: #fff; border: 1px solid var(--line);
   border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16); display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; overflow: hidden;
 }
@@ -140,3 +140,14 @@ input.new-entry { width: 100%; font: inherit; padding: 3px 6px; border: 1px soli
 .sym-detail .sym-command { font-size: 14px; }
 .sym-muted { color: var(--muted); margin: 4px 0; font-size: 12px; }
 .sym-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+#packages { width: 380px; }
+.pkg-query { display: flex; gap: 6px; }
+.pkg-query .pkg-search { flex: 1; min-width: 0; }
+.pkg-topic { max-width: 130px; }
+.pkg-results { list-style: none; margin: 0; padding: 0; overflow: auto; max-height: 260px; border: 1px solid var(--line); border-radius: 6px; }
+.pkg-results li { display: flex; flex-direction: column; padding: 5px 8px; cursor: pointer; border-bottom: 1px solid #f0eee8; }
+.pkg-results li span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pkg-results li:hover, .pkg-results li.selected { background: var(--accent-soft); }
+.pkg-title { font-weight: 600; }
+.pkg-desc { margin: 4px 0; max-height: 140px; overflow: auto; line-height: 1.4; }

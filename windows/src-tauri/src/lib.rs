@@ -384,6 +384,54 @@ fn symbol_library() -> Res<&'static bivio_core::symbols::SymbolLibrary> {
         .map_err(|m| m.clone())
 }
 
+/// The TeX Live package catalog, built into the app (Vendor/TeXCatalog).
+fn package_catalog() -> Res<&'static bivio_core::packages::PackageCatalog> {
+    static CATALOG: std::sync::OnceLock<Result<bivio_core::packages::PackageCatalog, String>> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| bivio_core::packages::PackageCatalog::load(include_str!("../../../Vendor/TeXCatalog/catalog.json"))).as_ref().map_err(|m| m.clone())
+}
+
+/// A package as the panel and assistants see it (the macOS app's agentPackage fields).
+fn package_json(p: &bivio_core::packages::CatalogPackage, file: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "name": p.n, "summary": p.c, "description": p.d, "topics": p.visible_topics(), "files": p.f, "dependencies": p.dep,
+        "license": p.l.clone().unwrap_or_default(), "version": p.v.clone().unwrap_or_default(), "imports": p.imports(),
+        "matched_file": file, "installed_files": [], "ctan_url": format!("https://ctan.org/pkg/{}", p.n),
+    })
+}
+
+#[tauri::command]
+async fn search_packages(query: String, topic: Option<String>, limit: Option<usize>) -> Res<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let catalog = package_catalog()?;
+        let found = catalog.search(&query, topic.as_deref().filter(|t| !t.is_empty()));
+        let limit = limit.unwrap_or(100).clamp(1, 500);
+        Ok(serde_json::json!({
+            "total": found.len(),
+            "packages": found.iter().take(limit).map(|m| package_json(&catalog.packages[m.index], m.file.as_deref())).collect::<Vec<_>>(),
+        }))
+    })
+    .await
+    .map_err(e)?
+}
+
+#[tauri::command]
+fn get_package(name: String) -> Res<serde_json::Value> {
+    let catalog = package_catalog()?;
+    catalog.package(&name).map(|p| package_json(p, None)).ok_or_else(|| "NOT_FOUND: No package has that name.".into())
+}
+
+#[tauri::command]
+fn package_topics() -> Res<Vec<String>> {
+    Ok(package_catalog()?.common_topics(40))
+}
+
+/// Opens a package's page on CTAN in the browser. Only catalog package names.
+#[tauri::command]
+fn open_ctan(name: String) -> Res<()> {
+    package_catalog()?.package(&name).ok_or("No package has that name.")?;
+    tauri_plugin_opener::open_url(format!("https://ctan.org/pkg/{name}"), None::<&str>).map_err(e)
+}
+
 /// Symbols ranked by how much a drawing looks like them: catalog indexes, best first.
 #[tauri::command]
 async fn recognize_symbol(strokes: Vec<Vec<bivio_core::symbols::InkPoint>>) -> Res<Vec<usize>> {
@@ -607,6 +655,10 @@ pub fn run() {
             sync_forward,
             sync_inverse,
             recognize_symbol,
+            search_packages,
+            get_package,
+            package_topics,
+            open_ctan,
             sha256_hex,
             allow_sandbox_access,
             set_miktex_without_sandbox,

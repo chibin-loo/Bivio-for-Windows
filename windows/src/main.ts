@@ -9,6 +9,7 @@ import { PdfView } from "./pdf";
 import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
 import { startAgent } from "./agent";
+import { PackagePanel } from "./packages";
 
 type Engine = "builtin" | "pdflatex" | "lualatex" | "xelatex";
 interface FileEntry { path: string; isDir: boolean; depth: number }
@@ -63,6 +64,7 @@ const hooks = { onChange: () => edited(), onShowInPdf: (line: number) => showInP
 const editor = new SourceEditor($("editor"), hooks);
 const pdf = new PdfView($("pdf-scroll"), $("pdf-pages"), $("pdf-empty"));
 const symbolPanel = new SymbolPanel($("symbols"), { insert: (text) => editor.insert(text), addImports: (lines) => addToPreamble(lines) });
+const packagePanel = new PackagePanel($("packages"), { addImports: (lines) => addToPreamble(lines), onOpen: () => symbolPanel.toggle(false) });
 
 /** Adds package lines before \begin{document} of the main document, skipping ones already there. */
 async function addToPreamble(lines: string[]) {
@@ -641,7 +643,8 @@ function wire() {
     } catch (e) { showError(e); }
   };
   $("btn-export").onclick = exportPdf;
-  $("btn-symbols").onclick = () => symbolPanel.toggle();
+  $("btn-symbols").onclick = () => { packagePanel.toggle(false); symbolPanel.toggle(); };
+  $("btn-packages").onclick = () => packagePanel.toggle();
   pdf.onDoubleClick(showInSource);
   $("btn-log").onclick = () => toggleLog();
   $("btn-log-close").onclick = () => toggleLog(false);
@@ -710,7 +713,8 @@ function wire() {
       "=": () => pdf.zoomBy(1.2), "+": () => pdf.zoomBy(1.2), "-": () => pdf.zoomBy(1 / 1.2), "0": () => pdf.fit(),
     };
     if (e.shiftKey && k === "o") { e.preventDefault(); chooseTexFile(); return; }
-    if (e.shiftKey && k === "s") { e.preventDefault(); symbolPanel.toggle(); return; }
+    if (e.shiftKey && k === "s") { e.preventDefault(); packagePanel.toggle(false); symbolPanel.toggle(); return; }
+    if (e.shiftKey && k === "p") { e.preventDefault(); packagePanel.toggle(); return; }
     if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
   });
 
@@ -749,6 +753,9 @@ async function selfTest(out: string) {
   };
   const pages = () => document.querySelectorAll("#pdf-pages canvas").length;
   const report: Record<string, unknown> = {};
+  // Auto is a saved preference; the error check below relies on it.
+  prefs.auto = true;
+  $<HTMLInputElement>("chk-auto").checked = true;
   report.pdfRendered = await until(() => pages() > 0, 120000);
   report.pages = pages();
   report.firstStatus = $("status").textContent;
@@ -772,6 +779,11 @@ async function selfTest(out: string) {
   const found = await symbolPanel.drawForTest(arrow);
   report.symbolTop5 = found.slice(0, 5);
   report.symbolsOk = found.slice(0, 10).some((c) => c.includes("rightarrow") || c === "\\to");
+  // Packages: the catalog finds longtable inside tools, as on macOS.
+  symbolPanel.toggle(false);
+  packagePanel.toggle(true);
+  const longtable = await packagePanel.search("longtable");
+  report.packagesOk = longtable.packages[0]?.name === "tools" && longtable.packages[0]?.matched_file === "longtable" && longtable.total > 0;
   // Files: rename, duplicate, and delete to the Recycle Bin.
   try {
     await moveEntry("README.txt", "NOTES.txt");
@@ -790,7 +802,7 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.syncOk && report.symbolsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.syncOk && report.symbolsOk && report.packagesOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 
@@ -829,7 +841,8 @@ function wireAgent() {
     pageHeight: (page) => pdf.pageHeight(page),
     flash: (page, boxes) => { pdf.flash(page, boxes); },
     goToLine: (line) => editor.goToLine(line),
-    showSymbols: (show) => symbolPanel.toggle(show),
+    showSymbols: (show) => { if (show) packagePanel.toggle(false); symbolPanel.toggle(show); },
+    showPackages: (show) => packagePanel.toggle(show),
   });
 }
 

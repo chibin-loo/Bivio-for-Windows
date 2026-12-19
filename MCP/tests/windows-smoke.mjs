@@ -92,6 +92,13 @@ assert.ok(matches.some((m) => m.command.includes('rightarrow')), JSON.stringify(
 assert.ok((await tool('search_symbols', { query: 'infty' })).symbols.some((s) => s.command === '\\infty'));
 record('recognize_symbol and search_symbols');
 
+const packages = await tool('search_packages', { query: 'booktabs', limit: 3 });
+assert.ok(packages.packages.some((p) => p.name === 'booktabs'));
+const booktabs = await tool('get_package', { name: 'booktabs' });
+assert.ok(booktabs.imports.includes('\\usepackage{booktabs}') && booktabs.description.length > 0);
+await tool('get_package', { name: 'bivio-nonexistent-package-fixture' }, 'NOT_FOUND');
+record('search_packages and get_package');
+
 const broken = await tool('read_file', { path: 'report.tex' });
 const at = broken.text.indexOf('\\maketitle');
 await tool('apply_edit', { path: 'report.tex', expected_sha256: broken.sha256, edits: [{ start_utf16: at, length_utf16: 0, text: '\\undefinedAgentCommand\n' }] });
@@ -113,6 +120,7 @@ const stale = await client.callTool({ name: 'list_files', arguments: { session_i
 assert.equal(stale.isError, true);
 record('unavailable engines, unsupported tools and stale sessions are refused');
 
+await tool('set_options', { auto: true });
 console.log(`\nAgent smoke test: ${passed.length} checks passed.`);
 await client.close();
 process.exit(0);

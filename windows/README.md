@@ -29,14 +29,15 @@ anyway**. It installs for the current user only, with no administrator rights.
 - **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
 - **Files:** a sidebar with the main-document star; New File and New Folder; Rename, Duplicate, Delete (to the Recycle Bin); drag to move. Projects keep `.bivio/project.json`, so a project opens the same on both systems.
 - **Symbols:** search the catalog or draw a symbol. Detexify's recognizer, ported from `SymbolLibrary.swift`, runs on the same catalog and handwriting data. Insert it, and add its package to the preamble.
+- **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), read what a package does, and add it to the preamble or open its CTAN page.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
 - **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, and a sample report.
 
 ### Not ported yet
 
-- The package browser and installer (`Package*.swift`). With the built-in compiler, a document that needs a package the cache lacks shows **Download and recompile** instead.
+- Installing and uninstalling packages from the Packages panel (`PackageInstaller.swift`). With the built-in compiler, a document that needs a package the cache lacks shows **Download and recompile**; TeX Live and MiKTeX have their own package managers.
 - Settings: fonts, colors, line spacing, shortcuts, page badge.
-- `get_settings`, `set_settings`, the shortcut tools, `search_packages`, `get_package`, `get_pdf_text`, `get_file_info`, `execute_latex_command` and `open_external`. The bridge answers these with `UNSUPPORTED`.
+- `get_settings`, `set_settings`, the shortcut tools, `get_pdf_text`, `get_file_info`, `execute_latex_command` and `open_external`. The bridge answers these with `UNSUPPORTED`.
 - Code signing, auto-update, and a single running copy.
 
 ## The build sandbox on Windows
@@ -56,7 +57,9 @@ On Windows every build runs in an **AppContainer**, Windows' own app sandbox (`c
 
 The tests in `core/tests/jail.rs` check this with plain Windows programs (`cmd`, `curl`); `core/tests/build.rs` repeats the macOS attack for each engine.
 
-**TeX Live and MiKTeX in the sandbox.** MiKTeX installed in Program Files is readable by app containers by default; in the sandbox MiKTeX keeps its per-user settings in a private folder. MiKTeX refuses to run with administrator rights at all, so don't start Bivio as administrator. TeX Live's path library has to list the folders above its installation, starting at the drive root, and Windows doesn't let app containers do that by default. See `windows.yml` (*Let sandboxed builds read TeX Live*) for the access that makes it work; the app will offer that as a one-time step that needs administrator rights.
+**TeX Live in the sandbox.** TeX Live's path library has to list the folders above its installation, starting at the drive root, and Windows doesn't let app containers do that by default. The first TeX Live build says so and offers **Allow**. Allow lets app containers read TeX Live and see the names of the folders above it, as Windows already allows for Program Files. It needs administrator approval once (`procctl::allow_app_containers_to_read`). CI checks that TeX Live builds, and the attack test, pass after it.
+
+**MiKTeX** can't run in an app container yet: it finds no usable temporary folder and can't write its registry settings there. Its log, which a failed build now shows in Details, says so. So Bivio doesn't run MiKTeX unsandboxed unless the user chooses to. The strip offers the built-in compiler, TeX Live, or **Run without sandbox…**, which explains the risk and asks first; the choice is kept in `settings.json`. MiKTeX also refuses to run with administrator rights at all, so don't start Bivio as administrator.
 
 ## SyncTeX
 
