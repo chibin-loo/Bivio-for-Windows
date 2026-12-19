@@ -44,6 +44,7 @@ fn a_jailed_program_reads_and_writes_only_what_it_was_given() {
         readable: vec![inside.clone()],
         writable: vec![out.clone()],
         executables: vec![],
+        visible: vec![],
         network: false,
     };
     let secret = outside.join("secret.txt").to_string_lossy().into_owned();
