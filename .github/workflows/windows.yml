@@ -49,6 +49,7 @@ jobs:
           Copy-Item -Recurse ..\texcache $env:RUNNER_TEMP\testcache
           $env:BIVIO_TECTONIC = (Resolve-Path ..\src-tauri\binaries\tectonic-x86_64-pc-windows-msvc.exe).Path
           $env:BIVIO_TECTONIC_CACHE = "$env:RUNNER_TEMP\testcache"
+          cargo build --example knownfolder
           cargo test -- --nocapture
       - name: Install interface packages
         working-directory: windows

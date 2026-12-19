@@ -107,3 +107,21 @@ fn the_network_is_reachable_only_when_allowed() {
 fn arguments_survive_quoting() {
     assert_eq!(procctl::command_line(Path::new("C:\\Program Files\\t.exe"), &["a b".into(), "x\"y".into(), "c:\\d\\".into(), "".into()]), "\"C:\\Program Files\\t.exe\" \"a b\" \"x\\\"y\" c:\\d\\ \"\"");
 }
+
+/// Diagnostic for Tectonic in the jail: prints what the known-folder lookup returns, in a plain
+/// jail and in one that may also read the user's profile folder.
+#[test]
+fn known_folders_inside_the_jail() {
+    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/examples/knownfolder.exe");
+    if !exe.exists() {
+        eprintln!("skipping: build the knownfolder example first");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("log.txt");
+    let plain = Jail { name: format!("Bivio.TestKF.{}", std::process::id()), executables: vec![exe.clone()], readable: vec![tmp.path().to_path_buf()], ..Default::default() };
+    for (label, jail) in [("free", None), ("jail", Some(&plain))] {
+        let r = run(&exe, &[], tmp.path(), jail, &log);
+        eprintln!("--- {label} (exit ok: {})\n{}", r.ok, r.output);
+    }
+}
