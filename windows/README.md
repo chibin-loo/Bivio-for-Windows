@@ -23,22 +23,21 @@ anyway**. It installs for the current user only, with no administrator rights.
 
 ### Ported from the macOS app
 
-- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment). Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Saving keeps a file's own line endings (CRLF or LF) and the version it replaces (in `.bivio/backups`). Edits made by other programs are picked up; if one changes the file while you have unsaved edits, nothing is overwritten and a bar offers **Keep both** or **Use the disk version**.
+- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment; others have no keys until you give them some in Settings). Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Saving keeps a file's own line endings (CRLF or LF) and the version it replaces (in `.bivio/backups`). Edits made by other programs are picked up; if one changes the file while you have unsaved edits, nothing is overwritten and a bar offers **Keep both** or **Use the disk version**.
 - **Compiling:** with the bundled Tectonic (XeLaTeX, offline from a package cache that ships with the app), or with TeX Live or MiKTeX. It has the same time limit and Stop as the Mac app, a fresh folder for each build, and the last good PDF stays on screen when a build fails.
 - **The failure strip:** every rule of `BuildReasons.swift`, with a link to the line.
 - **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
 - **Files:** a sidebar with the main-document star; New File and New Folder; Rename, Duplicate, Delete (to the Recycle Bin); drag to move. Projects keep `.bivio/project.json`, so a project opens the same on both systems.
 - **Symbols:** search the catalog or draw a symbol. Detexify's recognizer, ported from `SymbolLibrary.swift`, runs on the same catalog and handwriting data. Insert it, and add its package to the preamble.
 - **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), read what a package does, and add it to the preamble or open its CTAN page.
-- **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview.
+- **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview; keyboard shortcuts for compiling and the formatting commands, with the macOS app's checks for keys already in use.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
 - **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, a sample report, and one running copy: opening a `.tex` file while Bivio runs opens it in the open window.
 
 ### Not ported yet
 
 - Installing and uninstalling packages from the Packages panel (`PackageInstaller.swift`). With the built-in compiler, a document that needs a package the cache lacks shows **Download and recompile**; TeX Live and MiKTeX have their own package managers.
-- Custom keyboard shortcuts, and the package reading size (stored for assistants, but nothing uses it yet).
-- The shortcut tools (`list_shortcuts`, `set_shortcut`). The bridge answers these with `UNSUPPORTED`.
+- The package reading size (stored for assistants, but nothing uses it yet).
 - Code signing and auto-update.
 
 ## The build sandbox on Windows

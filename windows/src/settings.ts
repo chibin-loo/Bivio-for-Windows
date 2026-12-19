@@ -2,6 +2,7 @@
 // spacing, the default compiler and the page badge. Kept in settings.json by the app.
 
 import { invoke } from "@tauri-apps/api/core";
+import { loadShortcuts, resetShortcuts, shortcutList } from "./shortcuts";
 
 export interface Appearance {
   fontName: string;
@@ -32,6 +33,7 @@ export function availableFonts(): string[] {
 
 export async function loadAppearance(): Promise<Appearance> {
   const all = await invoke<Record<string, unknown>>("app_settings");
+  loadShortcuts(all);
   const saved = (all.appearance ?? {}) as Partial<Appearance>;
   return normalize({ ...DEFAULTS, ...saved, defaultEngine: (all.defaultEngine as string) ?? null });
 }
@@ -67,9 +69,12 @@ export function applyAppearance(a: Appearance) {
 }
 dark.addEventListener("change", () => applyAppearance(current));
 
-/** The Settings dialog. Changes apply as they're made, and are saved. */
-export function openSettings(a: Appearance, engines: { id: string; title: string; available: boolean }[], onChange: (a: Appearance) => void) {
-  document.getElementById("settings-dialog")?.remove();
+export type SettingsPane = "editor" | "compilation" | "shortcuts";
+let closeOpen: (() => void) | null = null;
+
+/** The Settings dialog, scrolled to a section. Changes apply as they're made, and are saved. */
+export function openSettings(a: Appearance, engines: { id: string; title: string; available: boolean }[], onChange: (a: Appearance) => void, pane: SettingsPane = "editor") {
+  closeOpen?.();
   const overlay = document.createElement("div");
   overlay.id = "settings-dialog";
   const card = document.createElement("div");
@@ -80,16 +85,20 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
   const options = (values: (string | number)[], label = (v: string | number) => String(v)) => values.map((v) => `<option value="${v}">${label(v)}</option>`).join("");
   card.innerHTML = `
     <h2>Settings</h2>
-    <h3>Editor</h3>
+    <h3 id="pane-editor">Editor</h3>
     <div class="settings-row"><label for="set-font">Font</label><select id="set-font">${options(availableFonts())}</select></div>
     <div class="settings-row"><label for="set-size">Text size</label><select id="set-size">${options(Array.from({ length: FONT_SIZES.max - FONT_SIZES.min + 1 }, (_, i) => i + FONT_SIZES.min), (v) => `${v} pt`)}</select></div>
     <div class="settings-row"><label for="set-scheme">Color scheme</label><select id="set-scheme">${options(SCHEMES)}</select></div>
     <div class="settings-row"><label for="set-spacing">Line spacing</label><select id="set-spacing">${options(LINE_SPACINGS, (v) => Number(v).toFixed(v === 1.25 ? 2 : 1))}</select></div>
     <div class="settings-preview"><span class="p-com">% Preview</span>\n<span class="p-cmd">\\section</span>{Your next idea}\nEnergy: <span class="p-math">$E = mc^2$</span></div>
-    <h3>Compiling</h3>
+    <h3 id="pane-compilation">Compiling</h3>
     <div class="settings-row"><label for="set-engine">Default compiler</label><select id="set-engine"><option value="">Automatic</option>${engines.filter((e) => e.available).map((e) => `<option value="${e.id}">${e.title}</option>`).join("")}</select></div>
     <h3>Preview</h3>
     <div class="settings-row"><label for="set-page">Page number</label><label class="check"><input type="checkbox" id="set-page" /> Show the page you're on</label></div>
+    <h3 id="pane-shortcuts">Keyboard shortcuts</h3>
+    <p class="settings-note">Click a shortcut to change it.</p>
+    <div id="shortcut-list"></div>
+    <div class="shortcut-foot"><span id="shortcut-message" role="status"></span><button id="shortcut-reset">Restore default shortcuts</button></div>
     <div class="settings-actions"><button class="primary" id="set-done">Done</button></div>`;
   document.body.append(overlay);
   const $ = <T extends HTMLElement>(id: string) => card.querySelector(`#${id}`) as T;
@@ -109,9 +118,14 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
     showPageNumber: $<HTMLInputElement>("set-page").checked,
   });
   card.querySelectorAll("select, input").forEach((c) => c.addEventListener("change", () => { a = read(); onChange(a); }));
-  const close = () => overlay.remove();
+  const message = $("shortcut-message");
+  const stopShortcuts = shortcutList($("shortcut-list"), message);
+  $<HTMLButtonElement>("shortcut-reset").onclick = () => resetShortcuts().then(() => { message.textContent = ""; }, (e) => { message.textContent = `The shortcuts couldn't be saved: ${e}`; });
+  const close = () => { stopShortcuts(); overlay.remove(); closeOpen = null; };
+  closeOpen = close;
   $<HTMLButtonElement>("set-done").onclick = close;
   overlay.onclick = (e) => { if (e.target === overlay) close(); };
   overlay.onkeydown = (e) => { if (e.key === "Escape") close(); };
-  $<HTMLSelectElement>("set-font").focus();
+  $<HTMLElement>({ editor: "set-font", compilation: "set-engine", shortcuts: "shortcut-list button" }[pane]).focus({ preventScroll: true });
+  if (pane !== "editor") $(`pane-${pane}`).scrollIntoView({ block: "start" });
 }

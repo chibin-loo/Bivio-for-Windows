@@ -11,7 +11,8 @@ import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
 import { startAgent } from "./agent";
 import { PackagePanel } from "./packages";
-import { applyAppearance, loadAppearance, openSettings, saveAppearance, normalize, availableFonts, SCHEMES, LINE_SPACINGS, FONT_SIZES, DEFAULTS, type Appearance } from "./settings";
+import { binding, commandFor, display, onShortcutsChanged, resetShortcuts, setShortcut, SHORTCUTS, type Binding } from "./shortcuts";
+import { applyAppearance, loadAppearance, openSettings, saveAppearance, normalize, availableFonts, SCHEMES, LINE_SPACINGS, FONT_SIZES, DEFAULTS, type Appearance, type SettingsPane } from "./settings";
 
 type Engine = "builtin" | "pdflatex" | "lualatex" | "xelatex";
 interface FileEntry { path: string; isDir: boolean; depth: number }
@@ -761,7 +762,7 @@ function wire() {
   $("btn-export").onclick = exportPdf;
   $("btn-symbols").onclick = () => { packagePanel.toggle(false); symbolPanel.toggle(); };
   $("btn-packages").onclick = () => packagePanel.toggle();
-  $("btn-settings").onclick = showSettings;
+  $("btn-settings").onclick = () => showSettings();
   pdf.onDoubleClick(showInSource);
   $("conflict-reload").onclick = useDiskVersion;
   $("conflict-copy").onclick = keepBoth;
@@ -823,12 +824,27 @@ function wire() {
     if (!(e.target as HTMLElement).closest("#context-menu") && !(e.target as HTMLElement).closest("#btn-open")) $("context-menu").classList.add("hidden");
   });
 
+  // The shortcuts in Settings, before the editor or the fixed ones below see the key. Formatting
+  // commands act only while the editor has the focus, and none while Settings is open.
+  document.addEventListener("keydown", (e) => {
+    if (e.isComposing || document.getElementById("settings-dialog")) return;
+    const id = commandFor(e);
+    if (!id || (id !== "compile" && !(current && editor.view.hasFocus))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (id !== "compile") editor.runCommand(id);
+    else if (!e.repeat) compile();
+  }, true);
+  const compileTip = () => { $("btn-compile").title = binding("compile").key ? `Compile (${display(binding("compile"))})` : "Compile"; };
+  onShortcutsChanged(compileTip);
+  compileTip();
+
   // Ctrl on Windows and Linux, ⌘ on macOS.
   document.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     const k = e.key.toLowerCase();
     const actions: Record<string, () => void> = {
-      enter: () => compile(), s: () => flush(), j: () => showInPdf(editor.cursorLine), ",": () => showSettings(), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
+      s: () => flush(), j: () => showInPdf(editor.cursorLine), ",": () => showSettings(), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
       "=": () => pdf.zoomBy(1.2), "+": () => pdf.zoomBy(1.2), "-": () => pdf.zoomBy(1 / 1.2), "0": () => pdf.fit(),
     };
     if (e.shiftKey && k === "o") { e.preventDefault(); chooseTexFile(); return; }
@@ -944,8 +960,8 @@ async function selfTest(out: string) {
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 
-async function showSettings() {
-  openSettings(appearance, await invoke<EngineInfo[]>("engines"), (a) => setAppearance(a));
+async function showSettings(pane?: SettingsPane) {
+  openSettings(appearance, await invoke<EngineInfo[]>("engines"), (a) => setAppearance(a), pane);
 }
 
 /** Settings for assistants: the macOS fields, guarded by a hash of their current values. */
@@ -954,6 +970,7 @@ async function agentSettings() {
     font_name: appearance.fontName, font_size: appearance.fontSize, color_scheme: appearance.scheme, line_spacing: appearance.lineHeight,
     package_reading_size: appearance.packageReadingSize, default_engine: appearance.defaultEngine ?? "builtin", project_engine: project?.engine ?? null,
     auto: prefs.auto, show_page_number: appearance.showPageNumber,
+    shortcuts: SHORTCUTS.map((s) => ({ command: s.id, ...binding(s.id) })),
   };
   const engines = (await invoke<EngineInfo[]>("engines")).filter((e) => e.available).map((e) => e.id);
   return {
@@ -1036,7 +1053,12 @@ function wireAgent() {
     showPackages: (show) => packagePanel.toggle(show),
     settings: () => agentSettings(),
     setSettings: (patch) => agentSetSettings(patch),
-    showSettings: () => showSettings(),
+    showSettings: (pane) => showSettings(pane),
+    shortcuts: () => SHORTCUTS.map((s) => ({
+      command: s.id, title: s.title, description: s.detail, ...binding(s.id), display: display(binding(s.id)), default_key: s.preset.key, default_modifiers: s.preset.modifiers,
+    })),
+    setShortcut: (id: string, b: Binding | "default") => (b === "default" ? setShortcut(id, SHORTCUTS.find((s) => s.id === id)!.preset) : setShortcut(id, b)),
+    resetShortcuts,
     pdfText: (page) => pdf.text(page),
     pdfPages: (bytes) => PdfView.pageCount(bytes),
     runCommand: (id, from, to) => { editor.runCommand(id, { from, to }); },

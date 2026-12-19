@@ -141,6 +141,11 @@ export function formatCommand(id: string, text: string, from: number, to: number
   const wrap = WRAPS[id];
   if (!wrap) return null;
   const [before, after, placeholder] = wrap;
+  // Again on the selection it wrapped: takes the wrapper off.
+  if (["bold", "italic", "math"].includes(id) && from >= before.length && text.slice(from - before.length, from) === before && text.slice(to, to + after.length) === after) {
+    const start = from - before.length;
+    return { from: start, to: to + after.length, insert: text.slice(from, to), select: { anchor: start, head: start + to - from } };
+  }
   const inner = to > from ? text.slice(from, to) : placeholder;
   return { from, to, insert: before + inner + after, select: { anchor: from + before.length, head: from + before.length + inner.length } };
 }

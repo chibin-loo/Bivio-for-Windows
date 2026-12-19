@@ -1,7 +1,7 @@
 // The source editor: CodeMirror 6 with LaTeX highlighting, search (Ctrl+F), completion,
 // bracket matching and the system spell checker.
 
-import { EditorState, Prec, type Extension } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, highlightSpecialChars, rectangularSelection,
 } from "@codemirror/view";
@@ -59,15 +59,9 @@ export class SourceEditor {
       highlightActiveLine(), highlightSelectionMatches(),
       StreamLanguage.define(stexMath), syntaxHighlighting(highlight), theme, EditorView.lineWrapping,
       EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "off", autocapitalize: "off" }),
-      // The macOS app's default formatting keys (Shortcuts.swift), ahead of CodeMirror's own.
-      Prec.highest(keymap.of([
-        { key: "Mod-b", run: () => this.runCommand("bold") },
-        { key: "Mod-i", run: () => this.runCommand("italic") },
-        { key: "Mod-/", run: () => this.runCommand("comment") },
-        // The window compiles on Ctrl+Enter (main.ts); CodeMirror's own command would add a line.
-        { key: "Mod-Enter", run: () => true },
-      ])),
-      keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
+      // The window runs the shortcuts in shortcuts.ts before the editor sees the keys. CodeMirror's own
+      // commands on their default keys are left out, so a shortcut changed or cleared does nothing there.
+      keymap.of([...closeBracketsKeymap, ...defaultKeymap.filter((k) => !["Mod-i", "Mod-/", "Mod-Enter"].includes(k.key ?? "")), ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
       EditorView.domEventHandlers({
         mousedown: (e, view) => {
           if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.button !== 0 || !hooks.onShowInPdf) return false;

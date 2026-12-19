@@ -147,10 +147,26 @@ record('get_settings and set_settings: changes apply, stale and invalid patches 
 
 const engines = (await tool('get_state')).engines;
 if (!engines.includes('lualatex')) await tool('set_options', { engine: 'lualatex' }, 'ENGINE_UNAVAILABLE');
-await tool('list_shortcuts', {}, 'UNSUPPORTED');
 const stale = await client.callTool({ name: 'list_files', arguments: { session_id: '00000000-0000-4000-8000-000000000000' } });
 assert.equal(stale.isError, true);
-record('unavailable engines, unsupported tools and stale sessions are refused');
+record('unavailable engines and stale sessions are refused');
+
+let bindings = await tool('list_shortcuts');
+const boldOf = (list) => list.shortcuts.find((s) => s.command === 'bold');
+const setKeys = (command, key, modifiers, error) => tool('set_shortcut', { expected_settings_sha256: bindings.settings_sha256, command, key, modifiers }, error);
+assert.equal(bindings.shortcuts.length, 12);
+assert.equal(boldOf(bindings).display, 'Ctrl+B');
+await setKeys('bold', 's', ['control'], 'SHORTCUT_CONFLICT');
+await setKeys('bold', 'i', ['command'], 'SHORTCUT_CONFLICT');
+await setKeys('bold', 'k', ['shift'], 'INVALID_ARGUMENT');
+await setKeys('bold', 'k', ['command', 'shift']);
+await setKeys('bold', 'l', ['control'], 'SETTINGS_CONFLICT');
+bindings = await tool('list_shortcuts');
+assert.equal(boldOf(bindings).display, 'Ctrl+Shift+K');
+await setKeys('italic', 'k', ['control', 'shift'], 'SHORTCUT_CONFLICT');
+await tool('set_shortcut', { expected_settings_sha256: bindings.settings_sha256, command: 'all', reset_to_default: true });
+assert.equal(boldOf(await tool('list_shortcuts')).display, 'Ctrl+B');
+record('shortcut tools set keys, refuse reserved, duplicate and stale ones, and restore the defaults');
 
 // Saving: the file's Windows line endings stay, and another program's change is never overwritten.
 const crlfFile = path.join(project, 'notes', 'crlf.tex');

@@ -6,6 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { search as searchSymbols, imports, catalogSymbol, symbolCount } from "./symbols";
 import { COMMAND_IDS } from "./latex";
+import { makeBinding, type Binding } from "./shortcuts";
+import type { SettingsPane } from "./settings";
 
 export interface AgentProject { root: string; name: string; main: string | null; engine: string; files: { path: string; isDir: boolean }[] }
 export interface AgentBuild {
@@ -49,7 +51,11 @@ export interface AgentContext {
   showPackages(show: boolean): void;
   settings(): Promise<{ settings_sha256: string } & Record<string, unknown>>;
   setSettings(patch: Record<string, unknown>): Promise<unknown>;
-  showSettings(): Promise<void>;
+  showSettings(pane?: SettingsPane): Promise<void>;
+  shortcuts(): ({ command: string } & Record<string, unknown>)[];
+  /** Returns why it can't, if another command or the window uses the keys. */
+  setShortcut(id: string, b: Binding | "default"): Promise<string | null>;
+  resetShortcuts(): Promise<void>;
   pdfText(page?: number): Promise<{ text: string; pages: number }>;
   pdfPages(bytes: ArrayBuffer): Promise<number>;
   runCommand(id: string, from: number, to: number): void;
@@ -161,6 +167,10 @@ async function compileNow(ctx: AgentContext) {
   await saved(ctx);
   while (ctx.building()) await new Promise((r) => setTimeout(r, 50));
   return ctx.compile();
+}
+
+async function checkSettings(ctx: AgentContext, params: Record<string, unknown>) {
+  if (params.expected_settings_sha256 !== (await ctx.settings()).settings_sha256) fail("SETTINGS_CONFLICT", "Settings changed since they were read. Call get_settings again.");
 }
 
 function symbolInfo(i: number) {
@@ -329,9 +339,29 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       try { return await invoke("get_package", { name: String(params.name ?? "") }); } catch (e) { return fail("NOT_FOUND", String(e).replace(/^NOT_FOUND: /, "")); }
     case "get_settings":
       return ctx.settings();
+    case "list_shortcuts":
+      return { shortcuts: ctx.shortcuts(), settings_sha256: (await ctx.settings()).settings_sha256 };
+    case "set_shortcut": {
+      await checkSettings(ctx, params);
+      const id = String(params.command ?? "");
+      if (id !== "all" && !ctx.shortcuts().some((s) => s.command === id)) fail("INVALID_ARGUMENT", "Unknown shortcut command.");
+      let problem: string | null = null;
+      if (params.reset_to_default === true) {
+        if (params.key !== undefined || params.modifiers !== undefined) fail("INVALID_ARGUMENT", "Reset does not take a binding.");
+        if (id === "all") await ctx.resetShortcuts();
+        else problem = await ctx.setShortcut(id, "default");
+      } else {
+        if (id === "all") fail("INVALID_ARGUMENT", "command all only supports reset_to_default.");
+        if (typeof params.key !== "string" || !Array.isArray(params.modifiers)) fail("INVALID_ARGUMENT", "Provide key and modifiers, or reset_to_default.");
+        const b = makeBinding(params.key as string, params.modifiers as string[]);
+        if (typeof b === "string") return fail("INVALID_ARGUMENT", b);
+        problem = await ctx.setShortcut(id, b);
+      }
+      if (problem) fail("SHORTCUT_CONFLICT", problem);
+      return ctx.settings();
+    }
     case "set_settings": {
-      const now = await ctx.settings();
-      if (params.expected_settings_sha256 !== now.settings_sha256) fail("SETTINGS_CONFLICT", "Settings changed since they were read. Call get_settings again.");
+      await checkSettings(ctx, params);
       const patch = (params.settings ?? {}) as Record<string, unknown>;
       if (!Object.keys(patch).length) fail("INVALID_ARGUMENT", "Provide a nonempty settings patch.");
       try {
@@ -379,7 +409,12 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       if (params.view === "symbols") ctx.showSymbols(true);
       else if (params.view === "packages") { ctx.showSymbols(false); ctx.showPackages(true); }
       else if (params.view === "editor") { ctx.showSymbols(false); ctx.showPackages(false); }
-      else if (params.view === "settings") await ctx.showSettings();
+      else if (params.view === "settings") {
+        const pane = (params.pane ?? "editor") as SettingsPane;
+        if (!["editor", "compilation", "shortcuts"].includes(pane)) fail("INVALID_ARGUMENT", "Unknown settings pane.");
+        await ctx.showSettings(pane);
+        return { view: params.view, settings_pane: pane };
+      }
       else fail("UNSUPPORTED", `The ${params.view} view isn't in Bivio for Windows yet.`);
       return { view: params.view };
     }
