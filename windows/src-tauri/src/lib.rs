@@ -362,6 +362,25 @@ async fn sync_inverse(app: tauri::AppHandle, page: u32, x: f64, y: f64) -> Res<O
     .map_err(e)?
 }
 
+/// The symbol catalog and handwriting examples, built into the app (Vendor/Symbols).
+fn symbol_library() -> Res<&'static bivio_core::symbols::SymbolLibrary> {
+    static LIBRARY: std::sync::OnceLock<Result<bivio_core::symbols::SymbolLibrary, String>> = std::sync::OnceLock::new();
+    LIBRARY
+        .get_or_init(|| {
+            bivio_core::symbols::SymbolLibrary::load(include_str!("../../../Vendor/Symbols/catalog.json"), include_bytes!("../../../Vendor/Symbols/templates.bin")).map_err(e)
+        })
+        .as_ref()
+        .map_err(|m| m.clone())
+}
+
+/// Symbols ranked by how much a drawing looks like them: catalog indexes, best first.
+#[tauri::command]
+async fn recognize_symbol(strokes: Vec<Vec<bivio_core::symbols::InkPoint>>) -> Res<Vec<usize>> {
+    tauri::async_runtime::spawn_blocking(move || Ok(symbol_library()?.recognize(&strokes, 60).into_iter().map(|m| m.index).collect()))
+        .await
+        .map_err(e)?
+}
+
 #[tauri::command]
 fn cancel_build(state: State<AppState>) {
     state.compiler.cancel.cancel();
@@ -522,6 +541,7 @@ pub fn run() {
             selftest_finish,
             sync_forward,
             sync_inverse,
+            recognize_symbol,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bivio");

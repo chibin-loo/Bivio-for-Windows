@@ -157,6 +157,17 @@ fn texlive_engine_starts_in_the_jail() {
         network: false,
     };
     eprintln!("root {} support {:?}", tl.root().display(), tl.support_folders());
+    // What sandboxed apps may do with the folders above an installation, by default.
+    let mut folders: Vec<PathBuf> = vec!["C:\\".into(), "C:\\Users".into(), "C:\\Program Files".into(), PathBuf::from(std::env::var("USERPROFILE").unwrap())];
+    let mut a = tl.root();
+    while let Some(parent) = a.parent() {
+        folders.push(parent.to_path_buf());
+        a = parent.to_path_buf();
+    }
+    for f in folders {
+        let out = std::process::Command::new("icacls").arg(&f).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        eprintln!("ACL {}:\n{}", f.display(), out.lines().filter(|l| l.contains("APPLICATION PACKAGE") || l.contains("Users") || l.contains("Everyone")).collect::<Vec<_>>().join("\n"));
+    }
     let free = run(&pdflatex, &["--version"], tmp.path(), None, &log);
     eprintln!("free: ok {} {}", free.ok, free.output.lines().next().unwrap_or(""));
     let file = File::create(&log).unwrap();

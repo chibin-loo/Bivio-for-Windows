@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 export default defineConfig({
   clearScreen: false,
   publicDir: "public",
-  server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/core/**"] } },
+  // The symbol catalog and preview sprite come from the repository's Vendor/Symbols.
+  server: { port: 1420, strictPort: true, fs: { allow: ["..", "../.."] }, watch: { ignored: ["**/src-tauri/**", "**/core/**"] } },
   build: { target: "es2022", outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 3000 },
 });

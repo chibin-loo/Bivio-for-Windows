@@ -7,6 +7,7 @@ import { open as openDialog, save as saveDialog, message, ask } from "@tauri-app
 import { SourceEditor } from "./editor";
 import { PdfView } from "./pdf";
 import { outline, INSERTS } from "./latex";
+import { SymbolPanel } from "./symbols";
 
 type Engine = "builtin" | "pdflatex" | "lualatex" | "xelatex";
 interface FileEntry { path: string; isDir: boolean; depth: number }
@@ -47,6 +48,27 @@ let collapsed = new Set<string>();
 const hooks = { onChange: () => edited(), onShowInPdf: (line: number) => showInPdf(line) };
 const editor = new SourceEditor($("editor"), hooks);
 const pdf = new PdfView($("pdf-scroll"), $("pdf-pages"), $("pdf-empty"));
+const symbolPanel = new SymbolPanel($("symbols"), { insert: (text) => editor.insert(text), addImports: (lines) => addToPreamble(lines) });
+
+/** Adds package lines before \begin{document} of the main document, skipping ones already there. */
+async function addToPreamble(lines: string[]) {
+  if (!project?.main) return status("Choose a main document first.", "bad");
+  await flush();
+  const isOpen = current === project.main;
+  const text = isOpen ? editor.text : (await invoke<{ text: string }>("read_file", { path: project.main })).text;
+  const missing = lines.filter((l) => !text.includes(l));
+  const at = text.indexOf("\\begin{document}");
+  if (!missing.length) return status("The preamble already has that.", "ok");
+  if (at < 0) return status("The main document has no \\begin{document}.", "bad");
+  const insert = missing.join("\n") + "\n";
+  if (isOpen) {
+    editor.view.dispatch({ changes: { from: at, insert } });
+  } else {
+    await invoke("write_file", { path: project.main, text: text.slice(0, at) + insert + text.slice(at) });
+    if (prefs.auto) compile();
+  }
+  status(`Added ${missing.join(", ")}`, "ok");
+}
 
 function status(text: string, kind: "" | "busy" | "ok" | "bad" = "") {
   const el = $("status");
@@ -592,6 +614,7 @@ function wire() {
     } catch (e) { showError(e); }
   };
   $("btn-export").onclick = exportPdf;
+  $("btn-symbols").onclick = () => symbolPanel.toggle();
   pdf.onDoubleClick(showInSource);
   $("btn-log").onclick = () => toggleLog();
   $("btn-log-close").onclick = () => toggleLog(false);
@@ -639,6 +662,7 @@ function wire() {
       "=": () => pdf.zoomBy(1.2), "+": () => pdf.zoomBy(1.2), "-": () => pdf.zoomBy(1 / 1.2), "0": () => pdf.fit(),
     };
     if (e.shiftKey && k === "o") { e.preventDefault(); chooseTexFile(); return; }
+    if (e.shiftKey && k === "s") { e.preventDefault(); symbolPanel.toggle(); return; }
     if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
   });
 
@@ -694,6 +718,12 @@ async function selfTest(out: string) {
     report.syncInverseLine = editor.cursorLine;
   }
   report.syncOk = report.syncForward === true && Math.abs(Number(report.syncInverseLine) - headingLine) <= 1;
+  // Symbols: a hand-drawn arrow (a stroke and its head) should bring up a right arrow.
+  const arrow = [[{ x: 10, y: 50 }, { x: 60, y: 50 }, { x: 110, y: 50 }], [{ x: 90, y: 35 }, { x: 110, y: 50 }, { x: 90, y: 65 }]];
+  symbolPanel.toggle(true);
+  const found = await symbolPanel.drawForTest(arrow);
+  report.symbolTop5 = found.slice(0, 5);
+  report.symbolsOk = found.slice(0, 10).some((c) => c.includes("rightarrow") || c === "\\to");
   // Files: rename, duplicate, and delete to the Recycle Bin.
   try {
     await moveEntry("README.txt", "NOTES.txt");
@@ -712,7 +742,7 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.syncOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.syncOk && report.symbolsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 

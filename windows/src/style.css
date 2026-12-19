@@ -121,3 +121,22 @@ input.new-entry { width: 100%; font: inherit; padding: 3px 6px; border: 1px soli
 #log-issues li.warning { color: #8a6a12; }
 #log-issues li[onclick], #log-issues li:hover { cursor: pointer; background: #faf7ee; }
 #log-text { flex: 1; overflow: auto; margin: 0; padding: 10px 12px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; white-space: pre-wrap; }
+
+#symbols {
+  position: fixed; top: 52px; right: 12px; width: 320px; max-height: calc(100% - 64px); z-index: 16; background: #fff; border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16); display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; overflow: hidden;
+}
+.sym-head { display: flex; justify-content: space-between; align-items: center; }
+.sym-search { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.sym-pad-wrap { position: relative; }
+.sym-pad { width: 100%; height: 150px; border: 1px dashed #c6c2b5; border-radius: 8px; background: #fcfbf8; color: var(--text); touch-action: none; cursor: crosshair; }
+.sym-pad-hint { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
+.sym-clear { position: absolute; right: 6px; bottom: 8px; height: 22px; padding: 0 8px; font-size: 12px; }
+.sym-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 4px; overflow: auto; min-height: 60px; max-height: 260px; }
+.sym-tile { height: auto; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 2px; border-radius: 6px; }
+.sym-tile.selected { border-color: var(--accent); background: var(--accent-soft); }
+.sym-glyph { display: block; background-color: currentColor; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; transform: scale(0.7); margin: -6px 0; }
+.sym-cmd { font-family: "Cascadia Mono", Consolas, monospace; font-size: 10px; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sym-detail .sym-command { font-size: 14px; }
+.sym-muted { color: var(--muted); margin: 4px 0; font-size: 12px; }
+.sym-actions { display: flex; flex-wrap: wrap; gap: 6px; }

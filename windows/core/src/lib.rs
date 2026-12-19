@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod procctl;
 pub mod project;
 pub mod reasons;
+pub mod symbols;
 pub mod synctex;
 
 pub use compiler::{BuildFolders, BuildRequest, BuildResult, CancelHandle, Compiler, Engine, TexLive};

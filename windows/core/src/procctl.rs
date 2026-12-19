@@ -396,17 +396,18 @@ mod imp {
             Some(j) => {
                 let _one_at_a_time = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
                 let c = Container::open(&j.name)?;
-                for p in &j.executables {
-                    grant(p, c.sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
-                }
-                for p in &j.readable {
-                    grant(p, c.sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
-                }
-                for p in &j.writable {
-                    grant(p, c.sid, FILE_ALL_ACCESS)?;
+                // Read grants are best effort: a folder the user may not change (an installation
+                // in Program Files) is often readable by every app container already, and a
+                // grant that fails only leaves the jail with less. Write grants are to Bivio's
+                // own folders and must work.
+                for p in j.executables.iter().chain(&j.readable) {
+                    let _ = grant(p, c.sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
                 }
                 for p in &j.visible {
-                    grant_with(p, c.sid, SEE_ONLY, false)?;
+                    let _ = grant_with(p, c.sid, SEE_ONLY, false);
+                }
+                for p in &j.writable {
+                    grant(p, c.sid, FILE_ALL_ACCESS).map_err(|e| io::Error::new(e.kind(), format!("Bivio's build sandbox couldn't be given its folder {}: {e}", p.display())))?;
                 }
                 Some(c)
             }

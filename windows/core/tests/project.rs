@@ -34,6 +34,7 @@ fn rename_move_and_duplicate_keep_the_main_document() {
     assert_eq!(p.duplicate("parts/One.tex").unwrap(), "parts/One copy 2.tex");
     assert!(p.duplicate("parts").is_err());
 
-    p.forget(&root.join("parts"));
+    let parts = p.root.join("parts");
+    p.forget(&parts);
     assert!(p.main.is_none());
 }
