@@ -25,7 +25,7 @@ Write your document here.
 ";
 
 /// Folders a listing leaves out: project data (current and legacy names) and version control.
-const HIDDEN_FOLDERS: &[&str] = &[".bivio", ".folio", ".workbench", ".git", ".svn", ".hg", "node_modules"];
+pub(crate) const HIDDEN_FOLDERS: &[&str] = &[".bivio", ".folio", ".workbench", ".git", ".svn", ".hg", "node_modules"];
 /// A listing stops here so a project pointed at a huge folder (a whole drive) stays responsive.
 pub const MAX_LISTED_FILES: usize = 5000;
 /// Larger files aren't opened as source text.

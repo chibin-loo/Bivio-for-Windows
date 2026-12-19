@@ -13,6 +13,7 @@ fn compiler(dir: &std::path::Path) -> Compiler {
         texlive: TexLive::find(),
         texlive_data: dir.join("texlive-data"),
         cancel: CancelHandle::default(),
+        sandbox: true,
     }
 }
 
@@ -103,4 +104,61 @@ fn project_paths_stay_inside() {
         std::os::unix::fs::symlink("/etc", root.join("escape")).unwrap();
         assert!(p.resolve("escape/passwd").is_err());
     }
+}
+
+/// Sources/Sandbox.swift's attack, on Windows: a document can't read a file outside its project
+/// or write outside its output folder, however it spells the path (^^2f is "/", which text
+/// filters miss; \csname hides \openout from them).
+#[cfg(windows)]
+#[test]
+fn the_sandbox_stops_a_document_reading_or_writing_outside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = compiler(tmp.path());
+    if !c.engine_available(Engine::Builtin) {
+        eprintln!("skipping: no built-in compiler");
+        return;
+    }
+    let root = tmp.path().join("attack");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.tex"), "WBSECRETTEXT").unwrap();
+    let stolen = outside.join("written.txt");
+    let slashed = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    let hidden = slashed(&outside).replace('/', "^^2f");
+    let doc = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\nRead: \\InputIfFileExists{{{hidden}^^2fsecret.tex}}{{}}{{NOREAD}}\n\\immediate\\csname openout\\endcsname5={}\n\\immediate\\write5{{WBWRITTEN}}\n\\immediate\\closeout5\nDone.\n\\end{{document}}\n",
+        slashed(&stolen)
+    );
+    fs::write(root.join("main.tex"), doc).unwrap();
+
+    let jailed = build(&c, &root, Engine::Builtin, false);
+    let pdf_text = jailed.pdf.as_ref().and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    assert!(!jailed.log.contains("WBSECRETTEXT") && !pdf_text.contains("WBSECRETTEXT"), "a sandboxed document read a file outside its project:\n{}", jailed.log);
+    assert!(!stolen.exists(), "a sandboxed document wrote outside its output folder:\n{}", jailed.log);
+
+    // Without the sandbox, for comparison: shows whether Tectonic alone would have stopped it.
+    let free = Compiler { sandbox: false, ..compiler(tmp.path()) };
+    let open = build(&free, &root, Engine::Builtin, false);
+    eprintln!(
+        "without the sandbox: read the secret: {}, wrote outside: {}",
+        open.log.contains("WBSECRETTEXT") || open.pdf.as_ref().and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).contains("WBSECRETTEXT")).unwrap_or(false),
+        stolen.exists()
+    );
+}
+
+/// Offline, as the app builds by default: the copy of the project and the warm cache are enough.
+#[test]
+fn sandboxed_offline_build_of_the_sample_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = compiler(tmp.path());
+    if !c.engine_available(Engine::Builtin) {
+        eprintln!("skipping: no built-in compiler");
+        return;
+    }
+    let root = tmp.path().join("Sample Report");
+    bivio_core::copy_tree(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Examples/Sample Report")), &root).unwrap();
+    let r = build(&c, &root, Engine::Builtin, false);
+    assert!(r.success, "{}\n{}", r.summary, r.log);
+    assert!(!r.log.contains("\\source\\") && !r.log.contains("/source/"), "the log should name the project, not the sandbox's copy");
 }

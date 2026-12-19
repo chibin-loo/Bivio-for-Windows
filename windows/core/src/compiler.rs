@@ -244,6 +244,9 @@ pub struct Compiler {
     /// TeX Live's own per-user folders.
     pub texlive_data: PathBuf,
     pub cancel: CancelHandle,
+    /// Run the built-in compiler in the build sandbox (Windows AppContainer). Where there is no
+    /// sandbox (Linux, for development) it runs without one.
+    pub sandbox: bool,
 }
 
 /// A short stable name for a path (FNV-1a), for per-project folders.
@@ -283,7 +286,18 @@ impl Compiler {
         let log_file = File::create(&log_path)?;
         let temporary = req.output.join(".tmp");
         fs::create_dir_all(&temporary)?;
-        let main_dir = req.main.parent().unwrap_or(req.project);
+        // In the sandbox the compiler reads a copy of the project, never the project itself, so no
+        // permission on the user's own files is ever changed.
+        let jailed = req.engine == Engine::Builtin && self.sandbox && procctl::JAIL_SUPPORTED;
+        let mirror = req.output.parent().unwrap_or(req.output).join("source");
+        let main_path: PathBuf = if jailed {
+            sync_mirror(req.project, &mirror)?;
+            mirror.join(req.main.strip_prefix(req.project).unwrap_or(req.main))
+        } else {
+            req.main.to_path_buf()
+        };
+        let main_dir = main_path.parent().unwrap_or(req.project).to_path_buf();
+        let main_dir = main_dir.as_path();
         let main_name = req.main.file_name().unwrap().to_string_lossy().into_owned();
         let stem = req.main.file_stem().unwrap().to_string_lossy().into_owned();
 
@@ -330,7 +344,7 @@ impl Compiler {
             if !req.allow_downloads {
                 args.push("--only-cached".into());
             }
-            args.push(req.main.to_string_lossy().into());
+            args.push(main_path.to_string_lossy().into());
             runs.push((tectonic, args));
             env.push(("TECTONIC_CACHE_DIR".into(), self.cache.to_string_lossy().into()));
         } else {
@@ -369,6 +383,14 @@ impl Compiler {
             }
         }
 
+        let jail = jailed.then(|| procctl::Jail {
+            name: format!("Bivio.TeX.{}", path_key(req.project)),
+            readable: vec![mirror.clone()],
+            // The cache, as on macOS: Tectonic writes formats and downloaded packages there.
+            writable: vec![req.output.to_path_buf(), self.cache.clone()],
+            executables: runs.iter().map(|(p, _)| p.clone()).collect(),
+            network: req.allow_downloads,
+        });
         let cpu_limit = req.timeout.as_secs() + PROCESSOR_TIME_MARGIN;
         let mut status_ok = false;
         let mut timed_out = false;
@@ -384,7 +406,7 @@ impl Compiler {
                 cwd: main_dir,
                 env: &full_env,
                 log: &log_file,
-                jail: None,
+                jail: jail.as_ref(),
                 cpu_seconds: cpu_limit,
                 memory_bytes: MEMORY_LIMIT,
             })?;
@@ -424,6 +446,12 @@ impl Compiler {
             if !details.is_empty() {
                 log += &format!("\n──────── TeX transcript ({stem}.log) ────────\n\n");
                 log += &String::from_utf8_lossy(&details);
+            }
+        }
+        if jailed {
+            // Messages name the copy; show the project's own paths.
+            for (from, to) in [(mirror.to_string_lossy().into_owned(), req.project.to_string_lossy().into_owned())] {
+                log = log.replace(&from, &to).replace(&from.replace('\\', "/"), &to.replace('\\', "/"));
             }
         }
         if timed_out {
@@ -495,4 +523,62 @@ impl BuildFolders {
             }
         }
     }
+}
+
+/// Brings `to` up to date with the project at `from`: copies new and changed files (by size and
+/// time), removes what the project no longer has. Skips links (they could lead anywhere), project
+/// data and version-control folders, and files over 512 MB.
+pub fn sync_mirror(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::collections::HashSet;
+    const MAX_FILE: u64 = 512 * 1024 * 1024;
+    const MAX_FILES: usize = 20_000;
+    fn walk(root: &Path, dir: &Path, to: &Path, keep: &mut HashSet<PathBuf>) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)?.flatten() {
+            if keep.len() >= MAX_FILES {
+                return Ok(());
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let ft = entry.file_type()?;
+            if ft.is_symlink() || crate::project::HIDDEN_FOLDERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
+                continue;
+            }
+            let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
+            let dest = to.join(&rel);
+            if ft.is_dir() {
+                fs::create_dir_all(&dest)?;
+                keep.insert(rel);
+                walk(root, &entry.path(), to, keep)?;
+            } else if ft.is_file() {
+                let meta = entry.metadata()?;
+                if meta.len() > MAX_FILE {
+                    continue;
+                }
+                keep.insert(rel);
+                let same = fs::metadata(&dest).map(|d| d.len() == meta.len() && d.modified().ok() == meta.modified().ok()).unwrap_or(false);
+                if !same {
+                    fs::copy(entry.path(), &dest)?;
+                    if let Ok(t) = meta.modified() {
+                        let _ = File::options().write(true).open(&dest).and_then(|f| f.set_modified(t));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn prune(root: &Path, dir: &Path, keep: &HashSet<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if !keep.contains(&rel) {
+                let _ = if is_dir { fs::remove_dir_all(entry.path()) } else { fs::remove_file(entry.path()) };
+            } else if is_dir {
+                prune(root, &entry.path(), keep);
+            }
+        }
+    }
+    fs::create_dir_all(to)?;
+    let mut keep = HashSet::new();
+    walk(from, from, to, &mut keep)?;
+    prune(to, to, &keep);
+    Ok(())
 }

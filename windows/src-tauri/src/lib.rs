@@ -239,6 +239,7 @@ fn run_build(state: &AppState, allow_downloads: bool) -> Res<BuildOutcome> {
         texlive: TexLive::find(),
         texlive_data: state.compiler.texlive_data.clone(),
         cancel: state.compiler.cancel.clone(),
+        sandbox: state.compiler.sandbox,
     };
     let folders = BuildFolders::new(&state.builds_root, &root);
     let previous = state.last_good.lock().unwrap().clone();
@@ -392,6 +393,7 @@ pub fn run() {
                 texlive: TexLive::find(),
                 texlive_data: data.join("TeXLive"),
                 cancel: CancelHandle::default(),
+                sandbox: true,
             };
             app.manage(AppState {
                 project: Mutex::new(None),
