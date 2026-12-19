@@ -59,15 +59,17 @@ fn a_jailed_program_reads_and_writes_only_what_it_was_given() {
     let r = run(&cmd, &["/d", "/c", "type", &inside.join("ok.txt").to_string_lossy()], &inside, Some(&jail), &log);
     assert!(r.ok && r.output.contains("WBINSIDE"), "the jail couldn't read its project: {}", r.output);
 
+    // cmd.exe doesn't read quotes the C runtime way: these paths have no spaces, so none are needed.
+    assert!(!tmp.path().to_string_lossy().contains(' '));
     let stolen = outside.join("written.txt");
-    let r = run(&cmd, &["/d", "/c", &format!("echo x> \"{}\"", stolen.display())], &inside, Some(&jail), &log);
+    let r = run(&cmd, &["/d", "/c", &format!("echo x>{}", stolen.display())], &inside, Some(&jail), &log);
     assert!(!stolen.exists(), "the jail wrote outside its output folder: {}", r.output);
 
     let made = out.join("made.txt");
-    let r = run(&cmd, &["/d", "/c", &format!("echo x> \"{}\"", made.display())], &inside, Some(&jail), &log);
+    let r = run(&cmd, &["/d", "/c", &format!("echo x>{}", made.display())], &inside, Some(&jail), &log);
     assert!(made.exists(), "the jail couldn't write its output folder: {}", r.output);
 
-    let r = run(&cmd, &["/d", "/c", &format!("echo x> \"{}\"", inside.join("changed.txt").display())], &inside, Some(&jail), &log);
+    let r = run(&cmd, &["/d", "/c", &format!("echo x>{}", inside.join("changed.txt").display())], &inside, Some(&jail), &log);
     assert!(!inside.join("changed.txt").exists(), "the jail wrote into its read-only project: {}", r.output);
 
     // The user's home folder is outside too.
@@ -89,14 +91,16 @@ fn the_network_is_reachable_only_when_allowed() {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("log.txt");
     let mut jail = Jail { name: format!("Bivio.TestNet.{}", std::process::id()), readable: vec![tmp.path().to_path_buf()], ..Default::default() };
-    let args = ["-s", "-S", "-o", "NUL", "-m", "20", "https://github.com"];
+    // Headers to the log (standard output): a jailed curl can't open NUL.
+    let args = ["-s", "-S", "-I", "-m", "20", "https://github.com"];
     let free = run(&curl, &args, tmp.path(), None, &log);
     assert!(free.ok, "curl should work outside the jail: {}", free.output);
     let offline = run(&curl, &args, tmp.path(), Some(&jail), &log);
-    assert!(!offline.ok, "a jail without network reached the network: {}", offline.output);
+    assert!(!offline.ok && !offline.output.contains("HTTP/"), "a jail without network reached the network: {}", offline.output);
+    assert!(offline.output.contains("curl: ("), "the offline run should fail with curl's own error: {}", offline.output);
     jail.network = true;
     let online = run(&curl, &args, tmp.path(), Some(&jail), &log);
-    assert!(online.ok, "a jail with network couldn't reach it: {}", online.output);
+    assert!(online.ok && online.output.contains("HTTP/"), "a jail with network couldn't reach it: {}", online.output);
 }
 
 #[test]
