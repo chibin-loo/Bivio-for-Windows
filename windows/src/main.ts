@@ -551,13 +551,14 @@ async function watch() {
     if (saveProblem && (await flush()) && prefs.auto) compile();
     return;
   }
+  const path = current, before = stamp;
   try {
-    const now = await invoke<number | null>("file_stamp", { path: current });
-    if (now !== null && now !== stamp) {
-      const path = current;
+    const now = await invoke<number | null>("file_stamp", { path });
+    if (now !== null && now !== before) {
       const file = await invoke<{ text: string; stamp: number }>("read_file", { path });
       // Typed or switched files meanwhile: saving compares with the disk and finds the change.
-      if (dirty || saving || path !== current) return;
+      // Typed and already saved meanwhile: what was read is older than the editor. Check again later.
+      if (dirty || saving || path !== current || stamp !== before) return;
       stamp = file.stamp;
       loaded = file.text;
       if (file.text !== editor.text) {
