@@ -27,10 +27,13 @@ jobs:
           X="Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift"
           swiftc $F $X Reconstruct/Sources/Tests/*.swift -o b/pdf2tex-tests > out.txt 2>&1 || { cat out.txt; exit 1; }
           note() { awk '{gsub(/%/,"%25"); printf "%s%%0A",$0}' | cut -c1-9000; }
-          b/pdf2tex-tests --jobs 4 --generate 8 > tl.txt 2>&1; cat tl.txt
+          b/pdf2tex-tests --jobs 4 --generate 8 > tl.txt 2>&1 || true; cat tl.txt
           echo "::notice title=Linux with TeX Live::$(grep -vE '^PASS' tl.txt | note)"
-          b/pdf2tex-tests --jobs 4 --force-engine tectonic --tectonic $PWD/b/tectonic --out build/tectonic > te.txt 2>&1; cat te.txt
+          b/pdf2tex-tests --jobs 4 --force-engine tectonic --tectonic $PWD/b/tectonic --out build/tectonic > te.txt 2>&1 || true; cat te.txt
           echo "::notice title=Linux with Tectonic::$(grep -vE '^PASS' te.txt | note)"
+          for c in 05-images 21-long-mixed; do [ -f build/tectonic/$c-tectonic/original.log ] && echo "::notice title=Linux $c::$(tail -30 build/tectonic/$c-tectonic/original.log | note)"; done
+          echo "::notice title=Linux 03 source::$(cat build/tectonic/03-display-math-tectonic/rebuilt/main.tex | note)"
+          echo "::notice title=Linux 03 result::$(cat build/tectonic/03-display-math-tectonic/result.json | note)"
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -65,4 +68,8 @@ jobs:
           & build\reconstruct\pdf2tex-tests.exe --jobs 4 --force-engine tectonic --tectonic $tectonic --tectonic-cache "$PWD\windows\texcache" *>&1 | Tee-Object corpus.txt
           $code = $LASTEXITCODE
           Say notice "Windows with Tectonic" @(Get-Content corpus.txt | Where-Object { $_ -notmatch '^PASS' })
+          $r = "build\reconstruct-tests"
+          foreach ($c in "05-images", "21-long-mixed") { if (Test-Path "$r\$c-tectonic\original.log") { Say notice "Windows $c" @(Get-Content "$r\$c-tectonic\original.log" -Tail 40) } }
+          Say notice "Windows 03 source" @(Get-Content "$r\03-display-math-tectonic\rebuilt\main.tex")
+          Say notice "Windows 03 result" @(Get-Content "$r\03-display-math-tectonic\result.json")
           exit $code
