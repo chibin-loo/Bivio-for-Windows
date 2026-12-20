@@ -43,11 +43,13 @@ if (-not (Test-Path $exe)) {
 & $exe --version
 
 # Warm the cache: the macOS build's warm-up documents (every size and shape of the core fonts,
-# fontspec, AMS math) and the bundled examples. Downloads only what the cache lacks.
+# fontspec, AMS math), what the PDF import writes (TikZ among it) and the bundled examples.
+# Downloads only what the cache lacks.
 $env:TECTONIC_CACHE_DIR = $cache
 $out = Join-Path ([IO.Path]::GetTempPath()) ("warmup-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $out | Out-Null
 $docs = @(Get-ChildItem (Join-Path $repo "tests\cache-warmup") -Filter *.tex) +
+        @(Get-Item (Join-Path $here "scripts\import-warmup.tex")) +
         @(Get-Item (Join-Path $repo "Examples\Welcome\main.tex")) +
         @(Get-Item (Join-Path $repo "Examples\Sample Report\report.tex"))
 foreach ($doc in $docs) {

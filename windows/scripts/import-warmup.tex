@@ -1,0 +1,46 @@
+% Loads what the PDF import writes into a rebuilt project, so that one compiles without first
+% installing packages. Compiled by prepare-windows.ps1 to fill the app's package cache.
+% The packages are those of Reconstruct/Sources/Engine/Preamble.swift, without the font families
+% other than Computer Modern and Latin Modern: those are installed from the Packages panel.
+\documentclass[11pt,letterpaper]{article}
+\usepackage[letterpaper,left=100bp,textwidth=400bp,top=90bp,textheight=600bp,footskip=30bp]{geometry}
+\usepackage{fontspec}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathrsfs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{tikz}
+\usepackage{url}
+\usetikzlibrary{shapes.geometric}
+\definecolor{c1}{RGB}{31,119,180}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+\section{Text}\label{sec:1}
+\url{https://example.org}, \ref{sec:1}, $\mathscr{A}\subset\mathbb{R}$.
+\begin{lstlisting}[language=Python,basicstyle=\ttfamily\small,keywordstyle=\color{c1}]
+for i in range(3): print(i)
+\end{lstlisting}
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  \node[draw, circle, minimum size=20bp] (n1) at (0,0) {$a$};
+  \node[draw, ellipse, fill=c1, fill opacity=0.5] (n2) at (3,0) {b};
+  \node[draw, diamond] (n3) at (3,2) {c};
+  \node[draw, rectangle, rounded corners=3bp] (n4) at (0,2) {d};
+  \node[inner sep=0pt, anchor=south west] at (5,0) {text};
+  \draw[->, >=latex, dashed] (n1) -- (n2);
+  \draw[-stealth, densely dashed] (n2) to[bend left=20] (n3);
+  \draw[dash pattern=on 2bp off 1bp, draw opacity=0.5] (n3) .. controls (2,3) and (1,3) .. (n4);
+  \filldraw[fill=c1, draw=black, line width=0.4bp] (0,-1) rectangle (1,-2);
+  \fill[c1] (2,-1.5) circle (0.2);
+\end{tikzpicture}
+\caption{A drawing.}\label{fig:1}
+\end{figure}
+\end{document}

@@ -40,7 +40,7 @@ jobs:
           path: |
             windows/texcache
             windows/src-tauri/binaries
-          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
+          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'windows/scripts/import-warmup.tex', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
       - name: Tectonic and its package cache
         if: steps.kept.outputs.cache-hit != 'true'
         shell: pwsh
@@ -91,7 +91,7 @@ jobs:
           path: |
             windows/texcache
             windows/src-tauri/binaries
-          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
+          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'windows/scripts/import-warmup.tex', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
       - name: Tectonic and its package cache
         shell: pwsh
         run: ./windows/scripts/prepare-windows.ps1
@@ -217,7 +217,7 @@ jobs:
           path: |
             windows/texcache
             windows/src-tauri/binaries
-          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
+          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'windows/scripts/import-warmup.tex', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
       - name: Tectonic and its package cache
         shell: pwsh
         run: ./windows/scripts/prepare-windows.ps1
@@ -307,4 +307,5 @@ jobs:
         shell: pwsh
         run: |
           $exe = (cargo test --no-run --test build --message-format=json | ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq "build" }).executable
-          ../scripts/run-as-standard-user.ps1 -Program $exe -Arguments "--nocapture --test-threads=1" -Environment @{ BIVIO_TEXLIVE_BIN = $env:BIVIO_TEXLIVE_BIN; BIVIO_MIKTEX_UNSANDBOXED = "1" }
+          pwsh -NoProfile -Command "../scripts/run-as-standard-user.ps1 -Program '$exe' -Arguments '--nocapture --test-threads=1' -Environment @{ BIVIO_TEXLIVE_BIN = '$env:BIVIO_TEXLIVE_BIN'; BIVIO_MIKTEX_UNSANDBOXED = '1' }; exit `$LASTEXITCODE" *>&1 | Tee-Object miktex-tests.txt
+          if ($LASTEXITCODE -ne 0) { ../scripts/report-failure.ps1 "Core tests with MiKTeX" miktex-tests.txt; exit 1 }
