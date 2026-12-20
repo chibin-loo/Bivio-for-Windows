@@ -14,6 +14,10 @@ build/reconstruct/pdf2tex reconstruct input.pdf -o new-project --engine xelatex 
 build/reconstruct/pdf2tex compare original.pdf reconstructed.pdf --tex new-project/main.tex --json
 ```
 
+On Windows, `Reconstruct/build-windows.ps1` builds the same tool for Bivio for Windows (see
+`windows/README.md`, "Importing a PDF"). There, `PDFObjects.swift` reads metadata and font maps,
+`Pixels.swift` writes images with miniz, and scans aren't recognized.
+
 The destination must not exist, and its parent must exist. The app runs reconstruction in a
 separate sandbox that can read the input and helper and write only private staging files. It
 moves a completed project into place and uses Bivio's normal sandboxed compiler. The CLI does

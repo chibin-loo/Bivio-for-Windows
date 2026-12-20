@@ -1,8 +1,9 @@
-Fixes for the first release. If you have 0.1.0, download this version and install it over the old one; your projects and settings stay.
+Bivio can now turn a PDF into an editable LaTeX project. If you have an earlier version, install this one over it; your projects and settings stay.
 
-- The editor, the PDF and the file list scroll. In 0.1.0 they didn't.
-- The start screen has a button for opening a `.tex` file and another for a project folder.
-- Résumé templates that use `\input{glyphtounicode}` and `\pdfgentounicode=1` compile with the built-in compiler.
+- **Import a PDF as LaTeX:** choose **Open… → PDF as LaTeX Project…**, or right-click a PDF and choose **Open with** → Bivio. Bivio makes a new project with the text, headings, lists, tables, math and pictures it finds. Your PDF is only read, and nothing is uploaded.
+  - A PDF does not contain its LaTeX, so the result is a reconstruction. Compare it with the original, above all the math and the tables. It works best with PDFs that were made with LaTeX.
+  - Scanned pages without selectable text are not recognized.
+- **Fixed:** when another program had just changed the open file, text typed at that moment could be replaced by an older version of the file.
 
 **About Bivio for Windows**
 
@@ -22,6 +23,7 @@ It's a free LaTeX editor that runs on your own computer. You write on the left a
 - Jumps from a line to its place in the PDF, and back
 - Finds and installs missing packages
 - Finds a symbol by name or by drawing it
+- Turns a PDF into an editable LaTeX project
 - Lets AI assistants such as Claude work on the open document, through an MCP server set up separately
 
 **Updates:** this version doesn't update itself. Look on the Releases page for the next one.

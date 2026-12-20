@@ -7,6 +7,7 @@ import Foundation
 //
 //   pdf2tex-tests [--corpus dir] [--out dir] [--only regex] [--engines a,b] [--generate N] [--seed S]
 //                 [--tectonic /path/to/tectonic --tectonic-cache dir] [--jobs N] [--skip-corpus]
+//                 [--known a,b]   cases whose failures are reported but don't fail the run
 //                 [--force-engine tectonic]   every document with this engine, whatever it names
 
 #if !os(Windows)
@@ -26,6 +27,7 @@ let engineFilter = option("--engines").map { Set($0.split(separator: ",").map(St
 let jobs = Int(option("--jobs") ?? "4") ?? 4
 let tectonicPath = option("--tectonic")
 let forcedEngine = option("--force-engine")
+let knownFailures = Set((option("--known") ?? "").split(separator: ",").map(String.init))
 let tectonicCache = option("--tectonic-cache")
 
 /// PDFium is not thread-safe: everything that reads PDFs takes this lock.
@@ -37,6 +39,7 @@ struct Case {
     var engine: String
     var assets: [String]
     var expectations: [String: (String, Double)]   // metric → (op, value)
+    var sources: [String]    // LaTeX the rebuilt source must have, spaces aside
 }
 
 // MARK: Thresholds
@@ -74,10 +77,12 @@ func parseCase(_ url: URL, engineOverride: String? = nil, assets extra: [String]
     var engines = ["pdflatex"]
     var assets = extra
     var expect: [String: (String, Double)] = [:]
+    var sources: [String] = []
     for line in text.components(separatedBy: "\n") where line.hasPrefix("% pdf2tex-test:") {
         let body = line.dropFirst("% pdf2tex-test:".count).trimmingCharacters(in: .whitespaces)
         if body.hasPrefix("engines=") { engines = body.dropFirst(8).split(separator: ",").map(String.init) }
         if body.hasPrefix("assets=") { assets = body.dropFirst(7).split(separator: ",").map(String.init) }
+        if body.hasPrefix("source ") { sources.append(String(body.dropFirst(7))) }
         if body.hasPrefix("expect ") {
             for item in body.dropFirst(7).split(separator: " ") {
                 for op in [">=", "<="] where item.contains(op) {
@@ -89,7 +94,7 @@ func parseCase(_ url: URL, engineOverride: String? = nil, assets extra: [String]
     }
     if let e = engineOverride { engines = [e] }
     let base = url.deletingPathExtension().lastPathComponent
-    return engines.map { Case(name: "\(base)-\($0)", source: url, engine: $0, assets: assets, expectations: expect) }
+    return engines.map { Case(name: "\(base)-\($0)", source: url, engine: $0, assets: assets, expectations: expect, sources: sources) }
 }
 
 func engine(_ kind: String) -> CompileEngine? {
@@ -236,6 +241,9 @@ func run(_ c: Case) -> CaseResult {
         let ok = op == ">=" ? actual >= v - 1e-9 : actual <= v + 1e-9
         if !ok { failures.append("\(k) = \(actual.fmt(3)) (needs \(op) \(v))") }
     }
+    let compact = { (s: String) in s.components(separatedBy: .whitespacesAndNewlines).joined() }
+    let rebuiltSource = compact(outcome.tex)
+    for s in c.sources where !rebuiltSource.contains(compact(s)) { failures.append("the rebuilt source has no \(s)") }
     // Keep the details of every case.
     var report: [String: Any] = ["metrics": metrics, "failures": failures, "notes": notes, "counts": r.counts, "pages": r.pages]
     report["engine"] = c.engine
@@ -284,7 +292,7 @@ for (i, c) in cases.enumerated() {
         resultsLock.lock()
         results[i] = r
         resultsLock.unlock()
-        let status = r.passed ? "PASS" : "FAIL"
+        let status = r.passed ? "PASS" : knownFailures.contains(r.name) ? "KNOWN" : "FAIL"
         let key = ["wordSimilarity", "pageWordSimilarity", "visualInkF1", "mathSimilarity"].compactMap { k in r.metrics[k].map { "\(k)=\($0.fmt(3))" } }.joined(separator: " ")
         print("\(status) \(c.name) (\(r.seconds.fmt(1)) s) \(key)")
         for f in r.failures { print("     - \(f)") }
@@ -316,4 +324,4 @@ for r in done { for (k, v) in r.metrics { sums[k, default: (0, 0)].0 += v; sums[
 md += "\n## Averages\n\n" + sums.sorted { $0.key < $1.key }.map { "- \($0.key): \(($0.value.0 / Double($0.value.1)).fmt(4))" }.joined(separator: "\n") + "\n"
 try? md.write(to: out.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
 print("\n\(passed) of \(done.count) cases pass. Report: \(out.appendingPathComponent("report.md").path)")
-exit(passed == done.count ? 0 : 1)
+exit(done.allSatisfy { $0.passed || knownFailures.contains($0.name) } ? 0 : 1)

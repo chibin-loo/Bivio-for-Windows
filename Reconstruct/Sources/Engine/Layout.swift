@@ -472,6 +472,25 @@ final class DocumentLayout {
             while n <= parts.count { if k == i { return true }; guard let a = attachedTo[k] else { return false }; k = a; n += 1 }
             return true
         }
+        /// TeX centres a big operator on the axis of its line, a quarter of the size above the
+        /// baseline. That tells its line even where nothing else does: an integral that starts a
+        /// display stands left of the rest, behind its limits, and reaches down to the text below.
+        func attachOperators() {
+            for (i, c) in parts.enumerated() where attachedTo[i] == nil
+                && c.glyphs.allSatisfy({ g in g.text.first.map { Symbols.bigOperators.contains($0) } ?? false && style(g).math == .bigSymbols }) {
+                var best: (Int, Double)?
+                for (j, m) in parts.enumerated() where j != i && attachedTo[j] == nil && m.column == c.column && m.size > 0.9 * c.size {
+                    let off = abs(c.box.midY - (m.y + 0.25 * m.size))
+                    guard off < 0.2 * m.size, best == nil || off < best!.1, !leadsTo(j, i) else { continue }
+                    // Formula within reach: the operator's limits can stand between them.
+                    guard m.glyphs.contains(where: { g in
+                        isMathGlyph(g) && max(g.box.minX - c.box.maxX, c.box.minX - g.box.maxX) < 4 * m.size
+                    }) else { continue }
+                    best = (j, off)
+                }
+                if let b = best { attachedTo[i] = b.0 }
+            }
+        }
         /// The vertical gap between a piece and the nearest of the glyphs that overlap it horizontally.
         func inkGap(_ c: Cluster, _ gs: [Glyph], reach: Double) -> Double? {
             gs.filter { $0.box.maxX > c.box.minX - reach && $0.box.minX < c.box.maxX + reach }
@@ -481,6 +500,7 @@ final class DocumentLayout {
         // and scripts in running text) join the nearest line that overlaps them horizontally.
         // A digit or two in a small size (the bottom of a nested fraction) joins the piece of formula
         // nearest to it.
+        attachOperators()
         let typical = mode(parts.filter { $0.glyphs.count >= 8 }.map { $0.size }, step: 0.1) ?? 10
         for (i, c) in parts.enumerated() where attachedTo[i] == nil && c.glyphs.count <= 2 && c.size < 0.7 * typical
             && !c.glyphs.contains(where: { isMathGlyph($0) }) {

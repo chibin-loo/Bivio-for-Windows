@@ -1,0 +1,31 @@
+% pdf2tex-test: engines=pdflatex,xelatex
+% pdf2tex-test: source \int_{-\infty}^{\infty}
+% pdf2tex-test: source \int_{0}^{1}
+% pdf2tex-test: source \sum_{k=1}^{n}
+% pdf2tex-test: source \oint_C
+% pdf2tex-test: source Aligned text follows the first integral directly
+% pdf2tex-test: source A second line of text stands right under this one
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{amsmath}
+\usepackage{amsmath}
+\begin{document}
+\section{Operators that start a formula}
+This paragraph is long enough to reach over the formula that follows it, so that the operator has
+text above it as well as below it, from one margin to the other:
+\[
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}.
+\]
+Aligned text follows the first integral directly, and it is long enough to pass under the formula.
+\[
+  \int_{0}^{1} x^2\,dx = \frac{1}{3}
+\]
+A second line of text stands right under this one, again from the left margin to the right margin.
+\begin{equation}
+  \sum_{k=1}^{n} k = \frac{n(n+1)}{2}
+\end{equation}
+The same for a sum with its limits above and below, followed by one around a closed curve.
+\[
+  \oint_C f(z)\,dz = 0
+\]
+In running text an integral such as $\int_a^b f(x)\,dx$ stays in its sentence, between its words.
+\end{document}

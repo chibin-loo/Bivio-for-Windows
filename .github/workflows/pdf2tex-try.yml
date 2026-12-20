@@ -28,7 +28,10 @@ jobs:
           F="-swift-version 5 -O -wmo -I Reconstruct/PDFium -I Reconstruct/miniz -Xcc -Ib/pdfium/include -Xcc -Ib/miniz -L b/pdfium/lib -Xlinker -rpath -Xlinker $PWD/b/pdfium/lib b/miniz.o"
           X="Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift"
           swiftc $F $X Reconstruct/Sources/Tests/*.swift -o b/pdf2tex-tests > out.txt 2>&1 &
-          swiftc $F $X Reconstruct/Sources/Tool/main.swift -o b/pdf2tex > out2.txt 2>&1 && wait $! || { cat out.txt out2.txt; exit 1; }
+          # The tool with the Mac's line building, so only the port differs; Windows has the fix too.
+          mkdir -p b/old && curl -fsSLo b/old/Layout.swift https://raw.githubusercontent.com/chibin-loo/Bivio-for-Windows/83522f4c9f13c05d4123b964990037fc272be1c9/Reconstruct/Sources/Engine/Layout.swift
+          Y="$(ls Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift | grep -v Layout.swift) b/old/Layout.swift"
+          swiftc $F $Y Reconstruct/Sources/Tool/main.swift -o b/pdf2tex > out2.txt 2>&1 && wait $! || { cat out.txt out2.txt; exit 1; }
           b/pdf2tex-tests --jobs 4 --generate 20 --tectonic $PWD/b/tectonic > tl.txt 2>&1 || true
           b/pdf2tex-tests --jobs 4 --force-engine tectonic --tectonic $PWD/b/tectonic --out build/tectonic > te.txt 2>&1 || true
           echo "::notice title=Linux::$(grep -hvE '^PASS' tl.txt te.txt | awk '{gsub(/%/,"%25"); printf "%s%%0A",$0}')"
