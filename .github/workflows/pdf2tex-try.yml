@@ -83,9 +83,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v5
         with: { path: all }
-      - shell: bash
+      - shell: bash {0}
         run: |
-          cd all
+          echo "::notice title=artifacts::$(find all -maxdepth 2 | head -c 6000 | awk '{printf "%s%%0A",$0}')"
+          cd all || exit 1
           say() { echo "::notice title=$1::$(head -c 24000 | awk '{gsub(/%/,"%25"); printf "%s%%0A",$0}')"; }
           for o in linux windows; do
             same=0; n=0; : > d-$o.txt
