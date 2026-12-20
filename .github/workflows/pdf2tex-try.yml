@@ -17,27 +17,39 @@ jobs:
         with: { persist-credentials: false }
       - shell: bash
         run: |
-          apt-get update -qq && apt-get install -qq -y curl unzip >/dev/null
+          (apt-get update -qq && apt-get install -qq -y curl unzip texlive-latex-extra texlive-fonts-recommended texlive-fonts-extra texlive-xetex texlive-luatex texlive-science lmodern) >/dev/null 2>&1
           mkdir -p b/pdfium b/miniz
           curl -fsSL https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-linux-x64.tgz | tar -xz -C b/pdfium
           curl -fsSLo b/m.zip https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip && unzip -qo b/m.zip -d b/miniz
+          curl -fsSL https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz | tar -xz -C b
           clang -O2 -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -c b/miniz/miniz.c -o b/miniz.o
           F="-swift-version 5 -O -wmo -I Reconstruct/PDFium -I Reconstruct/miniz -Xcc -Ib/pdfium/include -Xcc -Ib/miniz -L b/pdfium/lib -Xlinker -rpath -Xlinker $PWD/b/pdfium/lib b/miniz.o"
           X="Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift"
-          ok=0
-          swiftc $F $X Reconstruct/Sources/Tool/main.swift -o b/pdf2tex > out.txt 2>&1 || ok=1
-          swiftc $F $X Reconstruct/Sources/Tests/*.swift -o b/pdf2tex-tests >> out.txt 2>&1 || ok=1
-          cat out.txt
-          if [ $ok = 1 ]; then T=$(grep -hE 'error:' out.txt | sort -u | cut -c1-260 | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}'); echo "::error title=Linux::$T"; exit 1; fi
-          b/pdf2tex version
+          swiftc $F $X Reconstruct/Sources/Tests/*.swift -o b/pdf2tex-tests > out.txt 2>&1 || { cat out.txt; exit 1; }
+          note() { awk '{gsub(/%/,"%25"); printf "%s%%0A",$0}' | cut -c1-9000; }
+          b/pdf2tex-tests --jobs 4 --generate 8 > tl.txt 2>&1; cat tl.txt
+          echo "::notice title=Linux with TeX Live::$(grep -vE '^PASS' tl.txt | note)"
+          b/pdf2tex-tests --jobs 4 --force-engine tectonic --tectonic $PWD/b/tectonic --out build/tectonic > te.txt 2>&1; cat te.txt
+          echo "::notice title=Linux with Tectonic::$(grep -vE '^PASS' te.txt | note)"
   windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            windows/texcache
+            windows/src-tauri/binaries
+          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
+      - shell: pwsh
+        run: ./windows/scripts/prepare-windows.ps1
       - shell: pwsh
         run: |
+          function Say($level, $title, $lines) { Write-Host "::$level title=$title::$((($lines -join "`n") -replace '%','%25' -replace "`r",'' -replace "`n",'%0A'))" }
           $t = Get-Date
           pwsh -NoProfile -File Reconstruct/build-windows.ps1 -Tests *>&1 | Tee-Object out.txt
           $code = $LASTEXITCODE
@@ -45,8 +57,12 @@ jobs:
           $lines = @(Get-Content out.txt)
           if ($code -ne 0) {
             $e = @($lines | Where-Object { $_ -match "error:|error LNK|Exception|doesn't|didn't|Couldn't" } | Select-Object -Unique -First 60 | ForEach-Object { $_.Substring(0, [Math]::Min(260, $_.Length)) })
-            $text = ($e + $lines[-12..-1]) -join "`n"
-            Write-Host "::error title=Windows::$($text -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')"; exit 1
+            Say error Windows ($e + $lines[-12..-1]); exit 1
           }
-          $text = $lines[-45..-1] -join "`n"
-          Write-Host "::notice title=Windows::$($text -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')"
+          Say notice "Windows build" $lines[-45..-1]
+          $env:Path = "$PWD\windows\src-tauri\pdf2tex;$env:Path"
+          $tectonic = "$PWD\windows\src-tauri\binaries\tectonic-x86_64-pc-windows-msvc.exe"
+          & build\reconstruct\pdf2tex-tests.exe --jobs 4 --force-engine tectonic --tectonic $tectonic --tectonic-cache "$PWD\windows\texcache" *>&1 | Tee-Object corpus.txt
+          $code = $LASTEXITCODE
+          Say notice "Windows with Tectonic" @(Get-Content corpus.txt | Where-Object { $_ -notmatch '^PASS' })
+          exit $code

@@ -7,6 +7,7 @@ import Foundation
 //
 //   pdf2tex-tests [--corpus dir] [--out dir] [--only regex] [--engines a,b] [--generate N] [--seed S]
 //                 [--tectonic /path/to/tectonic --tectonic-cache dir] [--jobs N] [--skip-corpus]
+//                 [--force-engine tectonic]   every document with this engine, whatever it names
 
 #if !os(Windows)
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -24,6 +25,7 @@ let onlyPattern = option("--only").flatMap { try? NSRegularExpression(pattern: $
 let engineFilter = option("--engines").map { Set($0.split(separator: ",").map(String.init)) }
 let jobs = Int(option("--jobs") ?? "4") ?? 4
 let tectonicPath = option("--tectonic")
+let forcedEngine = option("--force-engine")
 let tectonicCache = option("--tectonic-cache")
 
 /// PDFium is not thread-safe: everything that reads PDFs takes this lock.
@@ -116,7 +118,7 @@ func run(_ c: Case) -> CaseResult {
     func finish(_ fails: [String]) -> CaseResult {
         CaseResult(name: c.name, passed: fails.isEmpty, failures: fails, metrics: metrics, notes: notes, seconds: Date().timeIntervalSince(start))
     }
-    guard let eng = engine(c.engine) else { return finish(["no \(c.engine) on this Mac"]) }
+    guard let eng = engine(c.engine) else { return finish(["no \(c.engine) on this computer"]) }
     let dir = out.appendingPathComponent(c.name)
     try? fm.removeItem(at: dir)
     let orig = dir.appendingPathComponent("original"), rebuilt = dir.appendingPathComponent("rebuilt")
@@ -249,7 +251,7 @@ if !args.contains("--skip-corpus") {
     let docs = ((try? fm.contentsOfDirectory(at: corpus, includingPropertiesForKeys: nil)) ?? [])
         .filter { $0.pathExtension == "tex" && $0.lastPathComponent.first?.isNumber == true }
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
-    for d in docs { cases += parseCase(d) }
+    for d in docs { cases += parseCase(d, engineOverride: forcedEngine) }
 }
 if let n = Int(option("--generate") ?? "0"), n > 0 {
     let seed = UInt64(option("--seed") ?? "1") ?? 1
@@ -261,7 +263,7 @@ if let n = Int(option("--generate") ?? "0"), n > 0 {
         let (name, src, eng, assets) = DocumentGenerator.document(seed: seed + UInt64(k))
         let url = genDir.appendingPathComponent(name)
         try? src.write(to: url, atomically: true, encoding: .utf8)
-        cases += parseCase(url, engineOverride: eng, assets: assets.isEmpty ? [] : ["photo.jpg"])
+        cases += parseCase(url, engineOverride: forcedEngine ?? eng, assets: assets.isEmpty ? [] : ["photo.jpg"])
     }
 }
 if let ef = engineFilter { cases = cases.filter { ef.contains($0.engine) } }
