@@ -4,7 +4,7 @@ A free LaTeX editor: local source editor, bundled Tectonic compiler, and PDF pre
 
 ## Bivio for Windows
 
-Download the newest installer from [Releases](https://github.com/chibin-loo/Placeholder-TeXt/releases): open the release named **Bivio for Windows** and, under **Assets**, choose the file ending in `-setup.exe`. It needs 64-bit Windows 10 or 11, and no administrator rights. It isn't code-signed yet, so Windows may warn about it: choose **More info → Run anyway**. Where Smart App Control is on, Windows may block it entirely.
+Download the newest installer from [Releases](https://github.com/chibin-loo/Bivio-for-Windows/releases): open the release named **Bivio for Windows** and, under **Assets**, choose the file ending in `-setup.exe`. It needs 64-bit Windows 10 or 11, and no administrator rights. It isn't code-signed yet, so Windows may warn about it: choose **More info → Run anyway**. Where Smart App Control is on, Windows may block it entirely.
 
 [windows/README.md](windows/README.md) lists what the Windows version does, what it doesn't do yet, and how to build it. The rest of this page describes the macOS app.
 

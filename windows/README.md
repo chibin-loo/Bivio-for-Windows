@@ -7,7 +7,7 @@ which is how most of it is tested day to day.
 
 ## Getting it
 
-Download `Bivio-for-Windows-<version>-setup.exe` from [Releases](https://github.com/chibin-loo/Placeholder-TeXt/releases)
+Download `Bivio-for-Windows-<version>-setup.exe` from [Releases](https://github.com/chibin-loo/Bivio-for-Windows/releases)
 and run it. It needs 64-bit Windows 10 or 11, and installs for the current user only, with no
 administrator rights. In the Start menu and its windows it is called **Bivio**.
 
