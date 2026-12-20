@@ -44,7 +44,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false, ref: dfd91b1 , fetch-depth: 0 }
+        with: { persist-credentials: false, ref: dfd91b18886e52ba0d5e33f440ec9116961f341d }
       - uses: actions/download-artifact@v5
         with: { name: pdfs, path: pdfs }
       - run: |
