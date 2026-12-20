@@ -83,6 +83,15 @@ fn is_executable(p: &Path) -> bool {
     }
 }
 
+/// What \input{glyphtounicode} gets from the built-in compiler. Many résumé templates use that file
+/// and \pdfgentounicode=1 to make the PDF's text searchable, but both are pdfTeX's: the real file
+/// stops XeTeX, which makes searchable text without it.
+const GLYPHTOUNICODE: &str = r"% Bivio's stand-in: XeTeX already makes searchable text.
+\ifdefined\pdfglyphtounicode\else\def\pdfglyphtounicode#1#2{}\fi
+\ifdefined\pdfgentounicode\else\newcount\pdfgentounicode\fi
+\endinput
+";
+
 /// A TeX Live or MiKTeX bin folder.
 #[derive(Debug, Clone, Serialize)]
 pub struct TexLive {
@@ -388,6 +397,11 @@ impl Compiler {
             req.main.to_path_buf()
         };
         let main_dir = main_path.parent().unwrap_or(req.project).to_path_buf();
+        // Only in the sandbox's copy, where the next sync removes it, and never over the project's own.
+        let stand_in = main_dir.join("glyphtounicode.tex");
+        if jailed && req.engine == Engine::Builtin && !stand_in.exists() {
+            fs::write(stand_in, GLYPHTOUNICODE)?;
+        }
         let main_dir = main_dir.as_path();
         let main_name = req.main.file_name().unwrap().to_string_lossy().into_owned();
         let stem = req.main.file_stem().unwrap().to_string_lossy().into_owned();

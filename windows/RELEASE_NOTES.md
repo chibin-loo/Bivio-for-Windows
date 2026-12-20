@@ -1,4 +1,12 @@
-The first release of Bivio for Windows, a free LaTeX editor that runs on your own computer. You write on the left and see the PDF on the right. There is no account, and documents that only use the included packages compile without an internet connection.
+Fixes for the first release. If you have 0.1.0, download this version and install it over the old one; your projects and settings stay.
+
+- The editor, the PDF and the file list scroll. In 0.1.0 they didn't.
+- The start screen has a button for opening a `.tex` file and another for a project folder.
+- Résumé templates that use `\input{glyphtounicode}` and `\pdfgentounicode=1` compile with the built-in compiler.
+
+**About Bivio for Windows**
+
+It's a free LaTeX editor that runs on your own computer. You write on the left and see the PDF on the right. There is no account, and documents that only use the included packages compile without an internet connection.
 
 **To install:** download the `.exe` file under **Assets** below and run it. It needs 64-bit Windows 10 or 11, and no administrator rights.
 

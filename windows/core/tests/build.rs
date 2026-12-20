@@ -202,6 +202,27 @@ fn miktex_needs_the_users_choice_to_run_unsandboxed() {
     assert_eq!(r.reason.unwrap().title, "MiKTeX can't run in Bivio's sandbox yet");
 }
 
+/// Résumé templates ask pdfTeX for searchable text. The built-in compiler needs no help with that,
+/// so the request mustn't stop it; a file of that name in the project is still the one used.
+#[test]
+fn resume_templates_for_pdftex_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = compiler(tmp.path());
+    for engine in engines(&c).into_iter().filter(|e| *e != Engine::Builtin || c.sandboxed(*e)) {
+        let root = tmp.path().join(format!("resume-{}", engine.id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("main.tex"), "\\documentclass{article}\n\\input{glyphtounicode}\n\\pdfgentounicode=1\n\\begin{document}\nOffice\n\\end{document}\n").unwrap();
+        let r = build(&c, &root, engine, true);
+        assert!(r.success, "{engine:?}: {}\n{}", r.summary, r.log);
+        assert!(!root.join("glyphtounicode.tex").exists(), "nothing is added to the project itself");
+
+        fs::write(root.join("glyphtounicode.tex"), "\\newcommand\\own{Own file}\n").unwrap();
+        fs::write(root.join("main.tex"), "\\documentclass{article}\n\\input{glyphtounicode}\n\\begin{document}\n\\own\n\\end{document}\n").unwrap();
+        let r = build(&c, &root, engine, true);
+        assert!(r.success, "{engine:?}: {}\n{}", r.summary, r.log);
+    }
+}
+
 /// SyncTeX finds the project's files whether the engine ran in the sandbox (from the copy) or
 /// without it, as MiKTeX does when the user chooses.
 #[test]

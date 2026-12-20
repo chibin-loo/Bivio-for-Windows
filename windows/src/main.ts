@@ -913,7 +913,7 @@ function toggleLog(show?: boolean) {
 // ── Wiring ────────────────────────────────────────────────────────────────────────────────
 
 function wire() {
-  $("btn-open").onclick = (e) => contextMenu(e.clientX, e.clientY + 12, [["Project Folder…", chooseAndOpen], ["TeX File…", chooseTexFile]]);
+  $("btn-open").onclick = (e) => contextMenu(e.clientX, e.clientY + 12, [["TeX File…", chooseTexFile], ["Project Folder…", chooseAndOpen]]);
   $("btn-new").onclick = newProject;
   $("btn-compile").onclick = () => compile();
   $("btn-stop").onclick = () => { buildAgain = false; invoke("cancel_build"); };
@@ -981,6 +981,7 @@ function wire() {
   $("btn-zoom-fit").onclick = () => pdf.fit();
   $("outline-head").onclick = () => $("outline-section").classList.toggle("collapsed");
   $("w-open").onclick = chooseAndOpen;
+  $("w-open-file").onclick = chooseTexFile;
   $("w-new").onclick = newProject;
   $("w-sample").onclick = () => invoke<ProjectInfo>("open_sample").then(show).catch(showError);
 
@@ -1100,6 +1101,17 @@ async function selfTest(out: string) {
   report.pages = pages();
   report.firstStatus = $("status").textContent;
   report.outlineItems = $("outline").children.length;
+  // Both panes stay inside the window and scroll: the sample is longer than either.
+  const scrolls = (selector: string) => {
+    const pane = document.querySelector(selector)!;
+    const before = pane.scrollTop;
+    pane.scrollTop = before + 50;
+    const moved = pane.scrollTop !== before;
+    pane.scrollTop = before;
+    return moved && pane.getBoundingClientRect().bottom <= window.innerHeight + 1;
+  };
+  report.editorScrolls = scrolls(".cm-scroller");
+  report.pdfScrolls = scrolls("#pdf-scroll");
   // SyncTeX both ways: a heading's line to the PDF, then a double click there back to the line.
   const headingLine = editor.text.split("\n").findIndex((l) => l.includes("\\section{")) + 1;
   report.syncLine = headingLine;
@@ -1174,7 +1186,7 @@ async function selfTest(out: string) {
   report.stripTitle = $("strip").querySelector(".strip-title")?.textContent;
   report.stripLine = $("strip-line").textContent;
   report.pdfKept = pages() > 0;
-  report.ok = Boolean(report.pdfRendered && report.syncOk && report.ctrlEnterOk && report.symbolsOk && report.packagesOk && report.installOk && report.settingsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
+  report.ok = Boolean(report.pdfRendered && report.editorScrolls && report.pdfScrolls && report.syncOk && report.ctrlEnterOk && report.symbolsOk && report.packagesOk && report.installOk && report.settingsOk && report.filesOk && report.stripShown && report.pdfKept && String(report.stripTitle).includes("\\mathbbx"));
   await invoke("selftest_finish", { path: out, report: JSON.stringify(report, null, 2) });
 }
 

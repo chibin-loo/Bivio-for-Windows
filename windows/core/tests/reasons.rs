@@ -16,6 +16,14 @@ fn tectonic_unknown_command_names_the_package() {
 }
 
 #[test]
+fn pdftex_commands_in_resume_templates_are_explained() {
+    let log = "error: glyphtounicode:7: Undefined control sequence\n\n! Undefined control sequence.\nl.7 \\pdfglyphtounicode\n                      {A}{0041}\n";
+    let r = explain(log);
+    assert_eq!(r.title, "\\pdfglyphtounicode only works with pdfLaTeX");
+    assert!(r.hint.contains("\\input{glyphtounicode}"), "{}", r.hint);
+}
+
+#[test]
 fn texlive_file_line_errors_are_located_on_windows_paths_too() {
     let issues = diagnostics::parse("C:\\Users\\a\\thesis\\main.tex:12: LaTeX Error: Environment foo undefined.\n./ch1.tex:3: Missing $ inserted.\n");
     assert_eq!(issues[0].file, "C:\\Users\\a\\thesis\\main.tex");

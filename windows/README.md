@@ -30,7 +30,7 @@ Bivio-Windows-installer**; you need to be signed in to GitHub).
 ### Ported from the macOS app
 
 - **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment; others have no keys until you give them some in Settings). Edits save 0.4 s after you stop typing; with Auto on, each save compiles, Ctrl+S included. Saving keeps a file's own line endings (CRLF or LF) and the version it replaces (in `.bivio/backups`). Edits made by other programs are picked up, in the open file and in the project's others (a figure, a chapter, the bibliography), and compile too with Auto on; if one changes the open file while you have unsaved edits, nothing is overwritten and a bar offers **Keep both** or **Use the disk version**.
-- **Compiling:** with the bundled Tectonic (XeLaTeX, offline from a package cache that ships with the app), or with TeX Live or MiKTeX. It has the same time limit and Stop as the Mac app, a fresh folder for each build, and the last good PDF stays on screen when a build fails.
+- **Compiling:** with the bundled Tectonic (XeLaTeX, offline from a package cache that ships with the app), or with TeX Live or MiKTeX. It has the same time limit and Stop as the Mac app, a fresh folder for each build, and the last good PDF stays on screen when a build fails. Résumé templates that use pdfTeX's `\input{glyphtounicode}` and `\pdfgentounicode=1` compile with the bundled compiler too, which needs neither for searchable text.
 - **The failure strip:** every rule of `BuildReasons.swift`, with a link to the line.
 - **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
 - **Files:** a sidebar with the main-document star; New File and New Folder; Rename, Duplicate, Delete (to the Recycle Bin); drag to move. Projects keep `.bivio/project.json`, so a project opens the same on both systems.
@@ -120,7 +120,7 @@ On Linux (for development), install the WebKitGTK 4.1 development packages and T
 ### Tests
 
 - `cargo test -p bivio-core` (from `windows/`): failure explanations, compiling (TeX Live / Tectonic if present), projects, SyncTeX against the reference tool, symbols against the held-out handwriting, and on Windows the sandbox.
-- **The app's self-test:** `BIVIO_OPEN=<project> BIVIO_SELFTEST=<report.json>` opens the project and checks the whole window. It covers the PDF, SyncTeX both ways, symbols, files, and the failure strip, then writes a report and quits. CI runs it in the installed app.
+- **The app's self-test:** `BIVIO_OPEN=<project> BIVIO_SELFTEST=<report.json>` opens the project and checks the whole window. It covers the PDF, scrolling in both panes, SyncTeX both ways, symbols, files, and the failure strip, then writes a report and quits. CI runs it in the installed app.
 - `node MCP/tests/windows-smoke.mjs --project <folder>` with the app running: the assistant tools.
 
 ## Licenses

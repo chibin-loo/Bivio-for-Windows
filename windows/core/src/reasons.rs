@@ -188,6 +188,12 @@ pub fn reason_for(raw_message: &str, log: &str) -> Option<Reason> {
         let Some(command) = command else {
             return Some(r("Unknown command on this line", "Check the command's spelling, or load the package that defines it."));
         };
+        if ["\\pdfglyphtounicode", "\\pdfgentounicode"].contains(&command.as_str()) {
+            return Some(r(
+                format!("{command} only works with pdfLaTeX"),
+                "Remove \\pdfgentounicode=1 and \\input{glyphtounicode}: this compiler makes searchable text without them. Or choose pdfLaTeX as the compiler.",
+            ));
+        }
         if let Some(package) = COMMAND_PACKAGES.get(&command[1..]) {
             return Some(r(
                 format!("Unknown command {command}"),
