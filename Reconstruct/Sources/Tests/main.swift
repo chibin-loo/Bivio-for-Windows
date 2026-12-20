@@ -69,7 +69,8 @@ let defaults: [String: (String, Double)] = [
 ]
 
 func parseCase(_ url: URL, engineOverride: String? = nil, assets extra: [String] = []) -> [Case] {
-    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    // A checkout on Windows can have CRLF line ends.
+    guard let text = (try? String(contentsOf: url, encoding: .utf8))?.replacingOccurrences(of: "\r\n", with: "\n") else { return [] }
     var engines = ["pdflatex"]
     var assets = extra
     var expect: [String: (String, Double)] = [:]
