@@ -8,7 +8,9 @@ import Foundation
 //   pdf2tex inspect in.pdf
 //   pdf2tex metadata in.pdf
 
-setvbuf(stdout, nil, _IOLBF, 0)
+#if !os(Windows)
+setvbuf(stdout, nil, _IOLBF, 0)   // Windows has no line buffering, and stops a program that asks for it
+#endif
 let args = Array(CommandLine.arguments.dropFirst())
 func fail(_ msg: String, code: Int32 = 2) -> Never {
     FileHandle.standardError.write((msg + "\n").data(using: .utf8)!)
@@ -106,7 +108,7 @@ case "inspect":
             print("== page \(p.index + 1) lines=\(p.lines.count) regions=\(p.regions.count) rules=\(p.rules.count) header=\(p.header.map { $0.text }) footer=\(p.footer.map { $0.text })")
             for l in p.lines {
                 let fonts = Set(l.glyphs.map { layout.styles[$0.font].name }).sorted().joined(separator: ",")
-                print(String(format: "  c%d y=%7.2f x=%6.2f-%6.2f s=%5.2f | %@ | %@", l.column, l.baseline, l.left, l.right, l.size, l.text, fonts))
+                print(String(format: "  c%d y=%7.2f x=%6.2f-%6.2f s=%5.2f | ", l.column, l.baseline, l.left, l.right, l.size) + "\(l.text) | \(fonts)")
             }
             for r in p.regions { print("  region \(r.box.minX.fmt()),\(r.box.minY.fmt()) \(r.box.width.fmt())x\(r.box.height.fmt()) paths=\(r.paths.count) images=\(r.images.count) labels=\(r.lines.map { $0.text }) rotated=\(r.rotated.count)") }
             for r in p.rules { print("  rule h=\(r.horizontal) t=\(r.thickness.fmt()) \(r.box.minX.fmt())..\(r.box.maxX.fmt()) y=\(r.y.fmt())") }

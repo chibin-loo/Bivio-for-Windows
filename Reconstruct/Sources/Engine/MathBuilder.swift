@@ -804,7 +804,7 @@ final class MathBuilder {
     static func tidy(_ s: String) -> String {
         var out = s
         func count(_ pattern: String) -> Int {
-            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(in: out, range: NSRange(location: 0, length: (out as NSString).length)) ?? 0
+            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(in: out, range: NSRange(location: 0, length: NSString(string: out).length)) ?? 0
         }
         let lefts = count(#"\\left(?![a-zA-Z])"#)
         let rights = count(#"\\right(?![a-zA-Z])"#)

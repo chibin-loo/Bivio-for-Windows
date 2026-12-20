@@ -1,7 +1,9 @@
 import Foundation
+#if canImport(PDFKit)
 import CoreGraphics
 import ImageIO
 import PDFKit
+#endif
 
 /// Measures how close a rebuilt PDF is to the original: text, layout, fonts, math, images,
 /// graphics, rendered pixels, structure, and (given the .tex) how editable the source is.
@@ -166,11 +168,17 @@ enum PDFComparison {
 
         // An independent PDFKit view of all page text, including headers and footers. The
         // reconstruction's own layout classifier is not an independent text oracle.
+        // Elsewhere, PDFium's own text: not independent of the parser, but of that classifier.
         func nativeWords(_ url: URL) -> [[String]] {
+            #if canImport(PDFKit)
             guard let document = PDFDocument(url: url) else { return [] }
             return (0..<document.pageCount).map { index in
                 Normalize.token(document.page(at: index)?.string ?? "").split(whereSeparator: { $0.isWhitespace }).map(String.init)
             }
+            #else
+            guard let document = try? PDFSource(url: url) else { return [] }
+            return (0..<document.pageCount).map { Normalize.token(document.plainText($0)).split(whereSeparator: { $0.isWhitespace }).map(String.init) }
+            #endif
         }
         let nativeA = nativeWords(original), nativeB = nativeWords(rebuilt)
         r.metrics["rawWordSimilarity"] = similarity(nativeA.flatMap { $0 }, nativeB.flatMap { $0 })
@@ -372,6 +380,7 @@ enum PDFComparison {
     /// verification: different colours or masks can share the same coarse grey thumbnail.
     static func imageContentSimilarity(_ a: Data, _ b: Data) -> Double {
         func pixels(_ data: Data) -> (Int, Int, [UInt8])? {
+            #if canImport(PDFKit)
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
                   image.width <= 16000, image.height <= 16000, image.width * image.height <= 40_000_000 else { return nil }
@@ -382,6 +391,9 @@ enum PDFComparison {
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
             context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             return (w, h, bytes)
+            #else
+            return Pixels(png: data).map { ($0.width, $0.height, $0.premultipliedRGBA) }
+            #endif
         }
         guard let x = pixels(a), let y = pixels(b), x.0 == y.0, x.1 == y.1, !x.2.isEmpty else { return 0 }
         var error: Int64 = 0

@@ -40,7 +40,7 @@ final class Reconstructor {
     var headingStyles: [String: Int] = [:]       // font style key → level
     var bibLabels: [String: String] = [:]        // "[3]" → key
     var stats: [String: Int] = [:]
-    var imagePaths: [String: String] = [:]
+    var imagePaths: [Data: String] = [:]   // image file → where it is written
     var titleLatex: (String, String, String)?
     var equationLabels = Set<String>()
     var equationCounterReset: (Int, Int)?

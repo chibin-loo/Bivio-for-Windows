@@ -125,7 +125,7 @@ struct SourceMetadata {
         var text = list
         // \usepackage[...]{a,b} commands.
         let cmd = try! NSRegularExpression(pattern: #"\\(?:usepackage|RequirePackage)\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}"#)
-        let ns = text as NSString
+        let ns = NSString(string: text)
         var found = false
         for match in cmd.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
             found = true
@@ -213,14 +213,14 @@ struct SourceMetadata {
 
     mutating func absorb(preamble p: String) {
         let declarations = try! NSRegularExpression(pattern: #"\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\])?\s*\{[^}]*\}"#)
-        let ns = p as NSString
+        let ns = NSString(string: p)
         for match in declarations.matches(in: p, range: NSRange(location: 0, length: ns.length)) { absorb(list: ns.substring(with: match.range)) }
     }
 
     mutating func absorbXMP(_ xmp: String) {
         // Elements: <ns:LaTeXPackages>…</ns:LaTeXPackages>, possibly with rdf:li children.
         let el = try! NSRegularExpression(pattern: #"<([A-Za-z0-9_\-]+:)?([A-Za-z0-9_\-]*[Pp]ackages?[A-Za-z0-9_\-]*)(\s[^>]*)?>([\s\S]*?)</\1?\2>"#)
-        let ns = xmp as NSString
+        let ns = NSString(string: xmp)
         for match in el.matches(in: xmp, range: NSRange(location: 0, length: ns.length)) {
             var body = ns.substring(with: match.range(at: 4))
             body = body.replacingOccurrences(of: #"<[^>]+>"#, with: ",", options: .regularExpression)

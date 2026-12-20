@@ -1,17 +1,15 @@
 import Foundation
-import CryptoKit
 
 extension Reconstructor {
     // MARK: Images
 
     func saveImage(_ img: PageImage) -> String? {
         guard !img.data.isEmpty else { return nil }
-        let key = SHA256.hash(data: img.data).map { String(format: "%02x", $0) }.joined()
-        if let existing = imagePaths[key] { return existing }
+        if let existing = imagePaths[img.data] { return existing }
         let n = imagePaths.count + 1
         let path = "\(options.imageFolder)/image\(n).\(img.fileExtension)"
         files.append((path, img.data))
-        imagePaths[key] = path
+        imagePaths[img.data] = path
         packages.insert("graphicx")
         stats["images", default: 0] += 1
         return path
@@ -217,7 +215,7 @@ extension Reconstructor {
             ]
             for (pat, prefix, cmd) in patterns {
                 guard let re = try? NSRegularExpression(pattern: pat) else { continue }
-                let ns = t as NSString
+                let ns = NSString(string: t)
                 var result = ""
                 var last = 0
                 for m in re.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
@@ -233,7 +231,7 @@ extension Reconstructor {
             }
             // Equations: "Equation (3)", "Eq. (3)", "eq. (3)".
             if let re = try? NSRegularExpression(pattern: #"\b(Equation|equation|Eq\.|eq\.|Eqs\.|eqs\.)\s+\(([0-9]+(\.[0-9]+)*[a-z]?)\)"#) {
-                let ns = t as NSString
+                let ns = NSString(string: t)
                 var result = ""
                 var last = 0
                 for m in re.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
@@ -248,7 +246,7 @@ extension Reconstructor {
             }
             // Citations.
             if !bibLabels.isEmpty, let re = try? NSRegularExpression(pattern: #"\[([^\[\]]{1,40})\]"#) {
-                let ns = t as NSString
+                let ns = NSString(string: t)
                 var result = ""
                 var last = 0
                 for m in re.matches(in: t, range: NSRange(location: 0, length: ns.length)) {

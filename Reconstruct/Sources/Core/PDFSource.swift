@@ -1,13 +1,15 @@
 import CPDFium
-import CryptoKit
-import CoreGraphics
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+#endif
 
 /// Everything pdf2tex reads from a PDF: glyphs, vector paths, images, links, outline and metadata,
 /// in page coordinates (points, origin at the bottom left of the crop box). PDFium does the parsing
-/// (fonts, encodings, content streams, forms); CoreGraphics reads the Info dictionary and XMP.
+/// (fonts, encodings, content streams, forms); CoreGraphics reads the Info dictionary and XMP, or
+/// PDFObjects where there is no CoreGraphics.
 
 struct RGBA: Hashable, Codable {
     var r: UInt8, g: UInt8, b: UInt8, a: UInt8
@@ -140,17 +142,40 @@ final class PDFSource {
     init(url: URL) throws {
         _ = PDFSource.libraryReady
         self.url = url
+        #if canImport(CoreGraphics)
         guard let d = FPDF_LoadDocument(url.path, nil) else {
             throw PDFSourceError.cannotOpen(url.path, Int(FPDF_GetLastError()))
         }
+        #else
+        // From memory, so any file name works; PDFium reads from it until the document is closed.
+        guard let data = try? Data(contentsOf: url) else { throw PDFSourceError.cannotOpen(url.path, 2) }
+        contents = UnsafeMutableRawBufferPointer.allocate(byteCount: max(1, data.count), alignment: 16)
+        contents.initializeMemory(as: UInt8.self, repeating: 0)
+        data.copyBytes(to: contents)
+        guard let d = FPDF_LoadMemDocument64(contents.baseAddress, data.count, nil) else {
+            let code = Int(FPDF_GetLastError())
+            contents.deallocate()
+            throw PDFSourceError.cannotOpen(url.path, code)
+        }
+        #endif
         doc = d
         pageCount = Int(FPDF_GetPageCount(d))
     }
 
+    #if canImport(CoreGraphics)
     deinit { FPDF_CloseDocument(doc) }
+    #else
+    private let contents: UnsafeMutableRawBufferPointer
+    private lazy var objects = PDFObjects(UnsafeRawBufferPointer(contents))
+    deinit {
+        FPDF_CloseDocument(doc)
+        contents.deallocate()
+    }
+    #endif
 
     // MARK: Metadata
 
+    #if canImport(CoreGraphics)
     /// The Info dictionary, every key (not only the standard ones), as text.
     lazy var info: [String: String] = {
         var out: [String: String] = [:]
@@ -247,6 +272,32 @@ final class PDFSource {
         }
         return out
     }()
+    #else
+    /// The Info dictionary, every key (not only the standard ones), as text.
+    lazy var info: [String: String] = {
+        var out = objects.encrypted ? [:] : objects.info
+        // What PDFium read, for a damaged or encrypted file.
+        for key in ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "BivioPackages", "Packages"] where out[key] == nil {
+            let length = FPDF_GetMetaText(doc, key, nil, 0)
+            guard length > 2, length < 1 << 20 else { continue }
+            var units = [UInt16](repeating: 0, count: Int(length) / 2 + 1)
+            _ = FPDF_GetMetaText(doc, key, &units, length)
+            out[key] = String(decoding: units.prefix { $0 != 0 }, as: UTF16.self)
+        }
+        return out
+    }()
+
+    /// The document's XMP packet, if it has one.
+    lazy var xmp: String? = objects.encrypted ? nil : objects.xmp
+
+    /// Fonts (by name, without subset prefix) that carry a ToUnicode map: their text can be trusted
+    /// as it is; the others may report bare character codes. When the file's fonts can't be read,
+    /// all of them: DocumentLayout withdraws its trust from math fonts whose text looks like codes.
+    lazy var fontsWithToUnicode: Set<String> = {
+        guard let found = objects.fonts() else { return Set(fonts.map { $0.name }) }
+        return Set(found.filter { $0.value }.map { PDFSource.stripSubset($0.key) })
+    }()
+    #endif
 
     lazy var outline: [OutlineItem] = {
         var items: [OutlineItem] = []
@@ -261,7 +312,7 @@ final class PDFSource {
                 let title = String(decoding: buf.prefix { $0 != 0 }, as: UTF16.self)
                 var page: Int?, y: Double?
                 var dest = FPDFBookmark_GetDest(doc, b)
-                if dest == nil, let action = FPDFBookmark_GetAction(b), FPDFAction_GetType(action) == UInt(PDFACTION_GOTO) {
+                if dest == nil, let action = FPDFBookmark_GetAction(b), FPDFAction_GetType(action) == CUnsignedLong(PDFACTION_GOTO) {
                     dest = FPDFAction_GetDest(doc, action)
                 }
                 if let d = dest {
@@ -281,6 +332,21 @@ final class PDFSource {
     }()
 
     // MARK: Pages
+
+    #if !canImport(CoreGraphics)
+    /// A page's text as PDFium gives it, without pdf2tex's own layout.
+    func plainText(_ index: Int) -> String {
+        guard let page = FPDF_LoadPage(doc, Int32(index)) else { return "" }
+        defer { FPDF_ClosePage(page) }
+        guard let text = FPDFText_LoadPage(page) else { return "" }
+        defer { FPDFText_ClosePage(text) }
+        let count = FPDFText_CountChars(text)
+        guard count > 0 else { return "" }
+        var units = [UInt16](repeating: 0, count: Int(count) * 2 + 2)
+        let written = Int(FPDFText_GetText(text, 0, count, &units))
+        return String(decoding: units.prefix(max(0, written - 1)), as: UTF16.self)
+    }
+    #endif
 
     private func fontID(_ face: FontFace) -> Int {
         if let i = fontIndex[face] { return i }
@@ -465,7 +531,7 @@ final class PDFSource {
             let m = matrix(of: obj).then(parent)
             let n = FPDFFormObj_CountObjects(obj)
             for i in 0..<max(0, n) {
-                if let child = FPDFFormObj_GetObject(obj, UInt(i)) {
+                if let child = FPDFFormObj_GetObject(obj, CUnsignedLong(i)) {
                     readObject(child, page: page, parent: m, depth: depth + 1, withImages: withImages, order: &order, into: &out)
                 }
             }
@@ -586,14 +652,14 @@ final class PDFSource {
                 if FPDFAnnot_GetBorder(annot, &hr, &vr, &bw) != 0 { area.hasBorder = bw > 0 }
                 FPDFPage_CloseAnnot(annot)
             }
-            if let action = FPDFLink_GetAction(l), FPDFAction_GetType(action) == UInt(PDFACTION_URI) {
+            if let action = FPDFLink_GetAction(l), FPDFAction_GetType(action) == CUnsignedLong(PDFACTION_URI) {
                 let len = FPDFAction_GetURIPath(doc, action, nil, 0)
                 var buf = [CChar](repeating: 0, count: Int(len) + 1)
                 _ = FPDFAction_GetURIPath(doc, action, &buf, len)
                 area.uri = String(cString: buf)
             }
             var dest = FPDFLink_GetDest(doc, l)
-            if dest == nil, let action = FPDFLink_GetAction(l), FPDFAction_GetType(action) == UInt(PDFACTION_GOTO) {
+            if dest == nil, let action = FPDFLink_GetAction(l), FPDFAction_GetType(action) == CUnsignedLong(PDFACTION_GOTO) {
                 dest = FPDFAction_GetDest(doc, action)
             }
             if let d = dest {
@@ -609,6 +675,7 @@ final class PDFSource {
 
     // MARK: Bitmaps
 
+    #if canImport(CoreGraphics)
     /// A PDFium bitmap as a CGImage (copied, so the bitmap can be freed).
     static func cgImage(_ bitmap: FPDF_BITMAP) -> CGImage? {
         let w = Int(FPDFBitmap_GetWidth(bitmap)), h = Int(FPDFBitmap_GetHeight(bitmap))
@@ -668,6 +735,66 @@ final class PDFSource {
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
         return px.map { String(format: "%x", $0 >> 4) }.joined() + "-\(image.width)x\(image.height)"
     }
+    #else
+    /// A PDFium bitmap's pixels (copied, so the bitmap can be freed).
+    static func cgImage(_ bitmap: FPDF_BITMAP) -> Pixels? {
+        let w = Int(FPDFBitmap_GetWidth(bitmap)), h = Int(FPDFBitmap_GetHeight(bitmap))
+        let stride = Int(FPDFBitmap_GetStride(bitmap))
+        guard w > 0, h > 0, let base = FPDFBitmap_GetBuffer(bitmap) else { return nil }
+        let src = base.assumingMemoryBound(to: UInt8.self)
+        let format = FPDFBitmap_GetFormat(bitmap)
+        if format == Int32(FPDFBitmap_Gray) {
+            var grey = [UInt8](repeating: 0, count: w * h)
+            for y in 0..<h { for x in 0..<w { grey[y * w + x] = src[y * stride + x] } }
+            return Pixels(width: w, height: h, channels: 1, bytes: grey)
+        }
+        let size = format == Int32(FPDFBitmap_BGR) ? 3 : 4
+        let premultiplied = format == Int32(FPDFBitmap_BGRA_Premul)
+        var hasAlpha = false
+        if premultiplied || format == Int32(FPDFBitmap_BGRA) {
+            for y in 0..<h where !hasAlpha { for x in 0..<w where src[y * stride + x * 4 + 3] != 255 { hasAlpha = true; break } }
+        }
+        let channels = hasAlpha ? 4 : 3
+        var out = [UInt8](repeating: 255, count: w * h * channels)
+        for y in 0..<h {
+            let row = src + y * stride
+            for x in 0..<w {
+                let p = row + x * size, o = (y * w + x) * channels
+                var r = Int(p[2]), g = Int(p[1]), b = Int(p[0])
+                if hasAlpha {
+                    let a = Int(p[3])
+                    out[o + 3] = UInt8(a)
+                    if premultiplied && a > 0 && a < 255 { r = min(255, (r * 255 + a / 2) / a); g = min(255, (g * 255 + a / 2) / a); b = min(255, (b * 255 + a / 2) / a) }
+                }
+                out[o] = UInt8(r); out[o + 1] = UInt8(g); out[o + 2] = UInt8(b)
+            }
+        }
+        return Pixels(width: w, height: h, channels: channels, bytes: out)
+    }
+
+    static func png(_ image: Pixels) -> Data? { image.png() }
+
+    /// A coarse fingerprint of an image's pixels: 16×16 grey thumbnail, quantised.
+    static func pixelHash(_ image: Pixels) -> String {
+        let n = 16, w = image.width, h = image.height, c = image.channels
+        var out = ""
+        for j in 0..<n {
+            for i in 0..<n {
+                let x0 = i * w / n, y0 = j * h / n
+                let x1 = max(x0 + 1, (i + 1) * w / n), y1 = max(y0 + 1, (j + 1) * h / n)
+                var sum = 0
+                for y in y0..<y1 {
+                    for x in x0..<x1 {
+                        let o = (y * w + x) * c
+                        sum += c == 1 ? Int(image.bytes[o]) * 1000 : Int(image.bytes[o]) * 299 + Int(image.bytes[o + 1]) * 587 + Int(image.bytes[o + 2]) * 114
+                    }
+                }
+                out += String(sum / (1000 * (x1 - x0) * (y1 - y0)) >> 4, radix: 16)
+            }
+        }
+        return out + "-\(w)x\(h)"
+    }
+    #endif
 
     /// Renders a page to 8-bit grey pixels at `dpi` (white background, no annotations).
     func renderGray(_ index: Int, dpi: Double) -> (width: Int, height: Int, pixels: [UInt8])? {
@@ -695,6 +822,7 @@ final class PDFSource {
 
     /// Renders a page as a PNG (for reports).
     func renderPNG(_ index: Int, dpi: Double) -> Data? {
+        #if canImport(CoreGraphics)
         guard let g = renderGray(index, dpi: dpi),
               let provider = CGDataProvider(data: Data(g.pixels) as CFData),
               let img = CGImage(width: g.width, height: g.height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: g.width,
@@ -702,5 +830,9 @@ final class PDFSource {
                                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return nil }
         return PDFSource.png(img)
+        #else
+        guard let g = renderGray(index, dpi: dpi) else { return nil }
+        return Pixels(width: g.width, height: g.height, channels: 1, bytes: g.pixels).png()
+        #endif
     }
 }

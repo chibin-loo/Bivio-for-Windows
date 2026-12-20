@@ -1,5 +1,6 @@
-import CoreGraphics
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -68,3 +69,14 @@ enum TestAssets {
         return c.makeImage()!
     }
 }
+#else
+/// The same pictures, drawn beforehand: Tests/assets.
+enum TestAssets {
+    static func write(to dir: URL) throws {
+        let folder = URL(fileURLWithPath: "Reconstruct/Tests/assets")
+        for name in ["photo.jpg", "diagram.png", "logo.png"] {
+            try FileManager.default.copyItem(at: folder.appendingPathComponent(name), to: dir.appendingPathComponent(name))
+        }
+    }
+}
+#endif

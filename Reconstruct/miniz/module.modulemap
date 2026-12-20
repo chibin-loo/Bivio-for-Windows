@@ -1,0 +1,4 @@
+module CMiniz [system] {
+    header "shim.h"
+    export *
+}

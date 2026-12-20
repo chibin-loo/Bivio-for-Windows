@@ -8,7 +8,9 @@ import Foundation
 //   pdf2tex-tests [--corpus dir] [--out dir] [--only regex] [--engines a,b] [--generate N] [--seed S]
 //                 [--tectonic /path/to/tectonic --tectonic-cache dir] [--jobs N] [--skip-corpus]
 
+#if !os(Windows)
 setvbuf(stdout, nil, _IOLBF, 0)
+#endif
 let args = Array(CommandLine.arguments.dropFirst())
 func option(_ name: String) -> String? {
     guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
@@ -263,7 +265,7 @@ if let n = Int(option("--generate") ?? "0"), n > 0 {
     }
 }
 if let ef = engineFilter { cases = cases.filter { ef.contains($0.engine) } }
-if let re = onlyPattern { cases = cases.filter { re.firstMatch(in: $0.name, range: NSRange(location: 0, length: ($0.name as NSString).length)) != nil } }
+if let re = onlyPattern { cases = cases.filter { re.firstMatch(in: $0.name, range: NSRange(location: 0, length: NSString(string: $0.name).length)) != nil } }
 try? fm.createDirectory(at: out, withIntermediateDirectories: true)
 print("pdf2tex-tests: \(cases.count) cases, \(jobs) at a time, results in \(out.path)")
 

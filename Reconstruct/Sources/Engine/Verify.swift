@@ -179,7 +179,7 @@ enum Repair {
     static func firstErrorLine(_ log: String, mainName: String) -> (message: String, line: Int)? {
         // -file-line-error form: ./main.tex:42: message
         let re = try! NSRegularExpression(pattern: #"(?:^|\n)(?:\./)?\#(NSRegularExpression.escapedPattern(for: mainName)):(\d+): ([^\n]*)"#)
-        let ns = log as NSString
+        let ns = NSString(string: log)
         if let m = re.firstMatch(in: log, range: NSRange(location: 0, length: ns.length)) {
             return (ns.substring(with: m.range(at: 2)), Int(ns.substring(with: m.range(at: 1))) ?? 0)
         }

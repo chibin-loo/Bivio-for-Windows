@@ -1,0 +1,52 @@
+name: pdf2tex trial
+on:
+  push:
+    branches: ["pdf-to-latex"]
+    paths: ["Reconstruct/**", ".github/workflows/pdf2tex-try.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: pdf2tex-try
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - shell: bash
+        run: |
+          apt-get update -qq && apt-get install -qq -y curl unzip >/dev/null
+          mkdir -p b/pdfium b/miniz
+          curl -fsSL https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-linux-x64.tgz | tar -xz -C b/pdfium
+          curl -fsSLo b/m.zip https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip && unzip -qo b/m.zip -d b/miniz
+          clang -O2 -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -c b/miniz/miniz.c -o b/miniz.o
+          F="-swift-version 5 -O -wmo -I Reconstruct/PDFium -I Reconstruct/miniz -Xcc -Ib/pdfium/include -Xcc -Ib/miniz -L b/pdfium/lib -Xlinker -rpath -Xlinker $PWD/b/pdfium/lib b/miniz.o"
+          X="Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift"
+          ok=0
+          swiftc $F $X Reconstruct/Sources/Tool/main.swift -o b/pdf2tex > out.txt 2>&1 || ok=1
+          swiftc $F $X Reconstruct/Sources/Tests/*.swift -o b/pdf2tex-tests >> out.txt 2>&1 || ok=1
+          cat out.txt
+          if [ $ok = 1 ]; then T=$(grep -hE 'error:' out.txt | sort -u | cut -c1-260 | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}'); echo "::error title=Linux::$T"; exit 1; fi
+          b/pdf2tex version
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - shell: pwsh
+        run: |
+          $t = Get-Date
+          pwsh -NoProfile -File Reconstruct/build-windows.ps1 -Tests *>&1 | Tee-Object out.txt
+          $code = $LASTEXITCODE
+          "Took $(((Get-Date) - $t).TotalSeconds) s" | Tee-Object -Append out.txt
+          $lines = @(Get-Content out.txt)
+          if ($code -ne 0) {
+            $e = @($lines | Where-Object { $_ -match "error:|error LNK|Exception|doesn't|didn't|Couldn't" } | Select-Object -Unique -First 60 | ForEach-Object { $_.Substring(0, [Math]::Min(260, $_.Length)) })
+            $text = ($e + $lines[-12..-1]) -join "`n"
+            Write-Host "::error title=Windows::$($text -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')"; exit 1
+          }
+          $text = $lines[-45..-1] -join "`n"
+          Write-Host "::notice title=Windows::$($text -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')"
