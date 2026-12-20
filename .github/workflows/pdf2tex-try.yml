@@ -48,7 +48,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with: { name: pdfs, path: pdfs }
       - run: |
-          ./Reconstruct/build.sh --tool-only > build.txt 2>&1 || { echo "::error title=Mac build::$(tail -40 build.txt | awk '{gsub(/%/,"%25"); printf "%s%%0A",$0}')"; exit 1; }
+          bash Reconstruct/build.sh --tool-only > build.txt 2>&1 || { echo "::error title=Mac build::$(tail -40 build.txt | awk '{gsub(/%/,"%25"); printf "%s%%0A",$0}')"; exit 1; }
           mkdir -p out
           for p in pdfs/*.pdf; do n=$(basename $p .pdf); build/reconstruct/pdf2tex reconstruct $p -o out/$n --engine xelatex >/dev/null 2>&1 || { mkdir -p out/$n; echo failed > out/$n/main.tex; }; done
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
