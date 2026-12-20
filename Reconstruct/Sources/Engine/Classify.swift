@@ -46,26 +46,44 @@ extension Reconstructor {
         let hasNumber = equationNumber(l) != nil && l.words.count >= 2
         let mf = mathFraction(l)
         let big = l.glyphs.contains { layout.style($0).math == .bigSymbols }
-        guard mf >= 0.18 || big || (hasNumber && mf > 0) else { return false }
+        let upright = indentOf(l) > 2.2 * m.size && hasUprightFraction(l)
+        guard mf >= 0.18 || big || upright || (hasNumber && mf > 0) else { return false }
         let indent = indentOf(l)
-        if hasNumber { return true }
+        if hasNumber || upright { return true }
         if indent > max(1.25 * m.parIndent, 2.2 * m.size) { return true }
         return false
     }
 
     /// A numerator of upright digits or words, with no math font to show it: the 1 of x = 1/3, which
-    /// comes before the rest of its display. It stands on a fraction bar, and TeX sets the bar on the
+    /// comes before the rest of its display. Each word stands on a fraction bar, and TeX sets the bar on the
     /// axis of the formula's line, a quarter of the size above that line's baseline.
     func isUprightNumerator(_ l: TextLine) -> Bool {
-        guard l.glyphs.count <= 30, indentOf(l) > 2.2 * m.size else { return false }
+        let words = l.words
+        guard l.glyphs.count <= 30, !words.isEmpty, indentOf(l) > 2.2 * m.size else { return false }
         let page = layout.pages[l.page]
-        return page.rules.contains { r in
-            guard r.horizontal, r.length < 0.9 * m.textWidth, l.box.minX >= r.box.minX - 1, l.box.maxX <= r.box.maxX + 1,
-                  l.box.minY > r.y, l.box.minY - r.y < 0.6 * l.size else { return false }
+        let bars = page.rules.filter { r in
+            guard r.horizontal, r.length < 0.9 * m.textWidth, l.box.minY > r.y, l.box.minY - r.y < 0.6 * l.size else { return false }
             return page.lines.contains { o in
-                o !== l && o.column == l.column && abs(o.baseline + 0.25 * o.size - r.y) < 0.08 * o.size
-                    && o.box.minX < r.box.maxX + o.size && o.box.maxX > r.box.minX - o.size
-                    && o.glyphs.contains { layout.isMathGlyph($0) }
+                guard o !== l && o.column == l.column && o.box.minX < r.box.maxX + o.size
+                    && o.box.maxX > r.box.minX - o.size else { return false }
+                return abs(o.baseline + 0.25 * o.size - r.y) < 0.08 * o.size && o.glyphs.contains { layout.isMathGlyph($0) }
+                    || hasUprightFraction(o)
+            }
+        }
+        // 1/2 + 1/3 has a numerator on each of its bars.
+        return words.allSatisfy { w in bars.contains { w.left >= $0.box.minX - 1 && w.right <= $0.box.maxX + 1 } }
+    }
+
+    /// A formula of digits only, 1/2 + 1/3 = 5/6: no glyph of it is in a math font, and a fraction bar
+    /// beside its + or =, on the axis of that sign, is what shows it. The rules of a table run above or
+    /// below its signs, not at half their height.
+    func hasUprightFraction(_ l: TextLine) -> Bool {
+        let signs = l.glyphs.filter { $0.text == "+" || $0.text == "=" }
+        guard !signs.isEmpty else { return false }
+        return layout.pages[l.page].rules.contains { r in
+            r.horizontal && r.length < 0.5 * m.textWidth && signs.contains { g in
+                abs(g.y + 0.25 * g.size - r.y) < 0.08 * g.size
+                    && (abs(r.box.minX - g.box.maxX) < 0.6 * g.size || abs(g.box.minX - r.box.maxX) < 0.6 * g.size)
             }
         }
     }

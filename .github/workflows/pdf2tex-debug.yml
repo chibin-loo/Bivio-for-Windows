@@ -32,7 +32,16 @@ jobs:
           echo "::notice title=source::$(cat o/main.tex | note)"
           echo "::notice title=inspect::$(b/pdf2tex inspect $P | head -c 30000 | note)"
           b/pdf2tex inspect $P | grep -n "rule" | note >/dev/null
-          mkdir a && cp Reconstruct/Tests/corpus/*.tex Reconstruct/Tests/corpus/*.sty Reconstruct/Tests/assets/* a/ && cd a
-          ../b/tectonic 05-images.tex >/dev/null 2>&1; cd ..; b/pdf2tex reconstruct a/05-images.pdf -o o5 --engine xelatex >/dev/null
-          echo "::notice title=05 source::$(cat o5/main.tex | note)"
-          for i in 1 2 3 4 5 6 7 8; do b/pdf2tex reconstruct a/05-images.pdf -o o5$i --engine xelatex >/dev/null; done; echo "::notice title=same each time::$(md5sum o5*/main.tex | note)"
+          cat > t.tex <<'E'
+          \documentclass{article}\usepackage{booktabs}\begin{document}
+          Some text that comes before a table, long enough to show where the margins of this page are, from left to right.
+          \begin{center}\begin{tabular}{ccc}\toprule a & + & 12 \\ \cmidrule{1-1}\cmidrule{3-3} 3 & = & 4 \\ 5 & 6 & 7 \\ \bottomrule\end{tabular}\end{center}
+          More text after it, again long enough to show where the margins of this page are, from the left one to the right one.
+          \[\frac{12}{25}=0.48\]
+          And text below, again long enough to show where the margins of this page are, from the left one to the right one.
+          \[1+\frac{1}{2}=\frac{3}{2}\]
+          The last text, again long enough to show where the margins of this page are, from the left one to the right one.
+          \end{document}
+          E
+          b/tectonic t.tex >/dev/null 2>&1; b/pdf2tex reconstruct t.pdf -o o2 --engine xelatex >/dev/null
+          echo "::notice title=others::$(cat o2/main.tex | note)"
