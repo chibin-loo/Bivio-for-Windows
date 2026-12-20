@@ -196,8 +196,14 @@ jobs:
         if: matrix.distribution == 'miktex'
         shell: pwsh
         run: |
-          choco install miktex --no-progress -y
           $bin = "C:\Program Files\MiKTeX\miktex\bin\x64"
+          # The installer downloads MiKTeX from a mirror, and some don't answer: try again.
+          foreach ($try in 1..4) {
+            choco install miktex --no-progress -y *>&1 | Tee-Object miktex.txt
+            if ($LASTEXITCODE -eq 0 -and (Test-Path "$bin\initexmf.exe")) { break }
+            if ($try -eq 4) { ./windows/scripts/report-failure.ps1 "Installing MiKTeX" miktex.txt; exit 1 }
+            Start-Sleep -Seconds (30 * $try)
+          }
           & "$bin\initexmf.exe" --admin --set-config-value "[MPM]AutoInstall=1"
           & "$bin\mpm.exe" --admin --install=geometry --install=amsfonts
           & "$bin\initexmf.exe" --admin --update-fndb
