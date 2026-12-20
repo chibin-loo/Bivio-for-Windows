@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "local.bivio.editor",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run licenses && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run licenses && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -43,7 +43,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../../Examples/": "examples/"
+      "../../Examples/": "examples/",
+      "licenses/": "licenses/"
     },
     "fileAssociations": [
       {
@@ -53,7 +54,7 @@
         "role": "Editor"
       }
     ],
-    "shortDescription": "Local LaTeX editor",
+    "shortDescription": "Bivio for Windows: local LaTeX editor",
     "longDescription": "A free LaTeX editor: source editor, bundled compiler and PDF preview, side by side. No account or server.",
     "copyright": "MIT License",
     "category": "Productivity",

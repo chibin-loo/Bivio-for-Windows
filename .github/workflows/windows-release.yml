@@ -34,8 +34,11 @@ jobs:
           $version = $env:GITHUB_REF_NAME -replace '^windows-v', ''
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "The tag must look like windows-v1.2.3, not $env:GITHUB_REF_NAME" }
           $key = (Get-Content -Raw windows/src-tauri/tauri.conf.json | ConvertFrom-Json).plugins.updater.pubkey
-          if (-not $key) { throw "plugins.updater.pubkey in windows/src-tauri/tauri.conf.json is empty. See windows/README.md, Releasing." }
-          if (-not $env:SIGNING_KEY) { throw "The repository has no TAURI_SIGNING_PRIVATE_KEY secret. See windows/README.md, Releasing." }
+          # With neither, the release is published without updates: its copies never offer the next one.
+          if ($key -and -not $env:SIGNING_KEY) { throw "The repository has no TAURI_SIGNING_PRIVATE_KEY secret. See windows/README.md, Releasing." }
+          if ($env:SIGNING_KEY -and -not $key) { throw "plugins.updater.pubkey in windows/src-tauri/tauri.conf.json is empty. See windows/README.md, Releasing." }
+          $updates = if ($key) { "true" } else { "false" }
+          "UPDATES=$updates" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $runs = (gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/check-runs?per_page=100" | ConvertFrom-Json).check_runs
           foreach ($name in "Test and build installer (Windows)", "Updating from one version to the next (Windows)") {
             if (-not ($runs | Where-Object { $_.name -eq $name -and $_.conclusion -eq "success" })) { throw "'$name' hasn't passed for this commit. Tag it after its checks are green." }
@@ -58,27 +61,28 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          @{ version = $env:VERSION; bundle = @{ createUpdaterArtifacts = $true } } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP\release.json"
+          @{ version = $env:VERSION; bundle = @{ createUpdaterArtifacts = ($env:UPDATES -eq "true") } } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP\release.json"
           npx tauri build --config "$env:RUNNER_TEMP\release.json"
           if ($LASTEXITCODE -ne 0) { throw "The build failed" }
       - name: Publish
         shell: pwsh
         run: |
           $setup = Get-ChildItem "windows\target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
-          $asset = "Bivio-$env:VERSION-windows-setup.exe"
+          $asset = "Bivio-for-Windows-$env:VERSION-setup.exe"
           Copy-Item $setup.FullName $asset
+          gh release create $env:GITHUB_REF_NAME $asset --verify-tag --title "Bivio for Windows $env:VERSION" --notes-file windows/RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't create the release" }
+          if ($env:UPDATES -ne "true") { Write-Host "Published without updates: no signing key is set up."; exit 0 }
           $page = "https://github.com/$env:GITHUB_REPOSITORY/releases"
           $notes = Get-Content -Raw windows/RELEASE_NOTES.md
           @{
             version = $env:VERSION; notes = $notes.Trim(); pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{ "windows-x86_64" = @{ url = "$page/download/$env:GITHUB_REF_NAME/$asset"; signature = (Get-Content -Raw "$($setup.FullName).sig").Trim() } }
           } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM latest.json
-          gh release create $env:GITHUB_REF_NAME $asset --verify-tag --title "Bivio $env:VERSION for Windows" --notes-file windows/RELEASE_NOTES.md
-          if ($LASTEXITCODE -ne 0) { throw "Couldn't create the release" }
           # Running copies read latest.json here; it changes last, once the installer is up.
           gh release view windows-updates *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create windows-updates --prerelease --target $env:GITHUB_SHA --title "Windows update feed" --notes "Bivio for Windows reads latest.json here to find new versions. Download Bivio from the newest release instead."
+            gh release create windows-updates --prerelease --target $env:GITHUB_SHA --title "Bivio for Windows update feed" --notes "Bivio for Windows reads latest.json here to find new versions. Download Bivio from the newest release instead."
           }
           gh release upload windows-updates latest.json --clobber
           if ($LASTEXITCODE -ne 0) { throw "Couldn't update the feed" }

@@ -129,7 +129,7 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
   });
   if (updates) {
     const said = $("update-message");
-    said.textContent = updates.enabled ? `This is Bivio ${updates.version}.` : `This is Bivio ${updates.version}. This build doesn't update itself.`;
+    said.textContent = `This is Bivio for Windows ${updates.version}.${updates.enabled ? "" : " This build doesn't update itself."}`;
     if (updates.enabled) {
       const automatic = $<HTMLInputElement>("set-updates"), now = $<HTMLButtonElement>("update-check");
       automatic.checked = updates.automatic;

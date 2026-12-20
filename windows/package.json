@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "licenses": "node scripts/licenses.mjs",
     "tauri": "tauri",
     "icons": "python3 scripts/make_icon.py scripts/icon-source.png && tauri icon scripts/icon-source.png"
   },

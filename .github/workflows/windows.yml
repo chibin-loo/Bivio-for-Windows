@@ -2,6 +2,7 @@ name: Windows app
 
 on:
   push:
+    branches: ["**"] # not tags: windows-release.yml builds those, from a commit tested here
     paths: ["windows/**", "Examples/**", "tests/cache-warmup/**", ".github/workflows/windows.yml"]
   pull_request:
     paths: ["windows/**", "Examples/**", "tests/cache-warmup/**", ".github/workflows/windows.yml"]
@@ -66,6 +67,9 @@ jobs:
           $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic" } | Select-Object -First 1
           Write-Host "Installed: $($exe.FullName)"
           Get-ChildItem $exe.DirectoryName | Format-Table Name, Length | Out-Host
+          foreach ($f in "Bivio.txt", "Tectonic.txt", "Interface packages.txt", "Rust crates.txt") {
+            if (-not (Test-Path (Join-Path $exe.DirectoryName "licenses\$f"))) { throw "The installer left out licenses\$f" }
+          }
           $sample = "$env:RUNNER_TEMP\Sample Report"
           Copy-Item -Recurse "Examples\Sample Report" $sample
           $report = "$env:RUNNER_TEMP\selftest.json"

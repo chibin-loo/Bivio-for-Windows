@@ -3,6 +3,7 @@
     "externalBin": ["binaries/tectonic"],
     "resources": {
       "../../Examples/": "examples/",
+      "licenses/": "licenses/",
       "../texcache/": "TeXCache/"
     }
   }

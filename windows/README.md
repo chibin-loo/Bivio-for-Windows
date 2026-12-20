@@ -7,10 +7,16 @@ which is how most of it is tested day to day.
 
 ## Getting it
 
-Every push to this branch builds an installer on a Windows machine in GitHub Actions
-(**Actions → Windows app → the newest green run → Artifacts → Bivio-Windows-installer**).
+Download `Bivio-for-Windows-<version>-setup.exe` from [Releases](https://github.com/chibin-loo/Placeholder-TeXt/releases)
+and run it. It needs 64-bit Windows 10 or 11, and installs for the current user only, with no
+administrator rights. In the Start menu and its windows it is called **Bivio**.
+
 The installer is not code-signed yet, so Windows SmartScreen asks first: **More info → Run
-anyway**. It installs for the current user only, with no administrator rights.
+anyway**. Smart App Control, where it is on, may block it with no such choice.
+
+To try a change before it is released: every push that touches the Windows app also builds an
+installer in GitHub Actions (**Actions → Windows app → the newest green run → Artifacts →
+Bivio-Windows-installer**; you need to be signed in to GitHub).
 
 ## What's here
 
@@ -19,7 +25,7 @@ anyway**. It installs for the current user only, with no administrator rights.
 | `core/` | The platform-neutral Rust library: projects, compiling, the failure explanations, SyncTeX, symbols and the process sandbox. Ported from `Sources/*.swift`; its tests run on Linux and Windows. |
 | `src-tauri/` | The app: Tauri commands over `core`, and the assistant bridge (`bridge.rs`). |
 | `src/` | The interface (TypeScript): CodeMirror editor, pdf.js preview, sidebar, symbols panel, assistant tools (`agent.ts`). |
-| `scripts/` | `prepare-windows.ps1` (Tectonic and its package cache), CI helpers, the icon. |
+| `scripts/` | `prepare-windows.ps1` (Tectonic and its package cache), `licenses.mjs` (the license texts the installer carries), CI helpers, the icon. |
 
 ### Ported from the macOS app
 
@@ -68,17 +74,17 @@ The tests in `core/tests/jail.rs` check this with plain Windows programs (`cmd`,
 
 Bivio looks for a new version when it starts and once a day (**Settings → Updates** turns that off) and shows **Update to …** in the toolbar. The check asks GitHub for one small file and sends nothing about you or your documents. Nothing is downloaded until you click; then Bivio downloads the installer, checks its signature, saves your work, installs it and opens again on the same project.
 
-An update is accepted only if it was signed with the release key, for the version it claims to be, so a changed download or an old installer relabelled as new is refused. `scripts/test-update.ps1` does a real update in CI with a throwaway key, and checks the refusal. Builds from **Actions** have no key and don't update themselves.
+An update is accepted only if it was signed with the release key, for the version it claims to be, so a changed download or an old installer relabelled as new is refused. `scripts/test-update.ps1` does a real update in CI with a throwaway key, and checks the refusal. Builds from **Actions**, and releases made before the key below is set up, have no key and don't update themselves: **Settings → Updates** says so.
 
 ### Releasing
 
-Once, on your own computer, in `windows/` after `npm ci`:
+For copies that can update themselves, set up a signing key once, on your own computer, in `windows/` after `npm ci`. Without one a release is still published, but whoever installs it has to download the next version by hand.
 
 1. `npx tauri signer generate -w "$HOME\.tauri\bivio.key"`, and choose a password. Keep a backup of the file and the password: without them, copies already installed can never be updated. Never commit or share the `.key` file.
 2. Put the contents of `bivio.key.pub` in `src-tauri/tauri.conf.json`, as `plugins.updater.pubkey`, and commit that.
 3. On GitHub, **Settings → Secrets and variables → Actions**, add `TAURI_SIGNING_PRIVATE_KEY` (the contents of `bivio.key`) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
-For each version: write what is new in `RELEASE_NOTES.md`, push, wait for **Windows app** to pass, then `git tag windows-v0.2.0` and `git push origin windows-v0.2.0`. The **Windows release** workflow builds, signs and publishes it.
+For each version: write what is new in `RELEASE_NOTES.md`, push, wait for **Windows app** to pass, then `git tag windows-v0.2.0` and `git push origin windows-v0.2.0`. The **Windows release** workflow takes the version from the tag, builds the installer, signs it for updates if there is a key, and publishes it under **Releases**.
 
 ## Installing packages
 
@@ -119,4 +125,4 @@ On Linux (for development), install the WebKitGTK 4.1 development packages and T
 
 ## Licenses
 
-As for the macOS app: Bivio is MIT; the symbol catalog and previews are MIT and the handwriting data is ODbL (`Vendor/Symbols/UPSTREAM.md`); Tectonic is MIT.
+As for the macOS app: Bivio is MIT; the symbol catalog and previews are MIT and the handwriting data is ODbL (`Vendor/Symbols/UPSTREAM.md`); Tectonic is MIT. The installer puts these texts, and those of the JavaScript packages and Rust crates in the app, in the `licenses` folder where Bivio is installed.
