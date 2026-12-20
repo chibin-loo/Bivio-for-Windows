@@ -3,8 +3,8 @@
 name: pdf2tex trial
 on:
   push:
-    branches: ["paused"]
-    paths: ["Reconstruct/Sources/**", "Reconstruct/PDFium/**", "Reconstruct/miniz/**", ".github/workflows/pdf2tex-try.yml"]
+    branches: ["pdf-to-latex"]
+    paths: [".github/workflows/pdf2tex-try.yml"]
 permissions:
   contents: read
 concurrency:
@@ -29,8 +29,8 @@ jobs:
           X="Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift"
           swiftc $F $X Reconstruct/Sources/Tests/*.swift -o b/pdf2tex-tests > out.txt 2>&1 &
           # The tool with the Mac's line building, so only the port differs; Windows has the fix too.
-          mkdir -p b/old && curl -fsSLo b/old/Layout.swift https://raw.githubusercontent.com/chibin-loo/Bivio-for-Windows/83522f4c9f13c05d4123b964990037fc272be1c9/Reconstruct/Sources/Engine/Layout.swift
-          Y="$(ls Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift | grep -v Layout.swift) b/old/Layout.swift"
+          mkdir -p b/old && for n in Layout Classify; do curl -fsSLo b/old/$n.swift https://raw.githubusercontent.com/chibin-loo/Bivio-for-Windows/83522f4c9f13c05d4123b964990037fc272be1c9/Reconstruct/Sources/Engine/$n.swift; done
+          Y="$(ls Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift | grep -v "Layout.swift\|Classify.swift") b/old/Layout.swift b/old/Classify.swift"
           swiftc $F $Y Reconstruct/Sources/Tool/main.swift -o b/pdf2tex > out2.txt 2>&1 && wait $! || { cat out.txt out2.txt; exit 1; }
           b/pdf2tex-tests --jobs 4 --generate 20 --tectonic $PWD/b/tectonic > tl.txt 2>&1 || true
           b/pdf2tex-tests --jobs 4 --force-engine tectonic --tectonic $PWD/b/tectonic --out build/tectonic > te.txt 2>&1 || true
@@ -44,7 +44,7 @@ jobs:
         with: { name: out-linux, path: out/ }
   mac:
     needs: linux
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false, ref: dfd91b18886e52ba0d5e33f440ec9116961f341d }
