@@ -3,9 +3,9 @@ name: Windows app
 on:
   push:
     branches: ["**"] # not tags: windows-release.yml builds those, from a commit tested here
-    paths: ["windows/**", "Examples/**", "tests/cache-warmup/**", ".github/workflows/windows.yml"]
+    paths: ["windows/**", "Examples/**", "tests/cache-warmup/**", "Reconstruct/**", "Vendor/PDFium/**", "Vendor/miniz/**", ".github/workflows/windows.yml"]
   pull_request:
-    paths: ["windows/**", "Examples/**", "tests/cache-warmup/**", ".github/workflows/windows.yml"]
+    paths: ["windows/**", "Examples/**", "tests/cache-warmup/**", "Reconstruct/**", "Vendor/PDFium/**", "Vendor/miniz/**", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
@@ -16,8 +16,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # pdf2tex, the PDF to LaTeX tool: built and tested when it changes, then kept for the jobs below.
+  pdf2tex:
+    name: PDF import engine (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Reuse the tested tool
+        id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: windows/src-tauri/pdf2tex
+          key: pdf2tex-${{ hashFiles('Reconstruct/**', 'Vendor/PDFium/**', 'Vendor/miniz/**') }}
+      - name: Reuse Tectonic and its package cache
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            windows/texcache
+            windows/src-tauri/binaries
+          key: texcache-${{ hashFiles('windows/scripts/prepare-windows.ps1', 'tests/cache-warmup/**', 'Examples/**/*.tex') }}
+      - name: Tectonic and its package cache
+        if: steps.kept.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./windows/scripts/prepare-windows.ps1
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File Reconstruct/build-windows.ps1 -Tests *>&1 | Tee-Object build.txt
+          if ($LASTEXITCODE -ne 0) { ./windows/scripts/report-failure.ps1 "Building pdf2tex" build.txt; exit 1 }
+      # Each document is compiled, rebuilt from its PDF and compiled again; the two PDFs are compared.
+      - name: Rebuild every document of the corpus
+        if: steps.kept.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $env:Path = "$PWD\windows\src-tauri\pdf2tex;$env:Path"
+          Copy-Item -Recurse windows\texcache $env:RUNNER_TEMP\testcache
+          build\reconstruct\pdf2tex-tests.exe --jobs 4 --force-engine tectonic --tectonic "$PWD\windows\src-tauri\binaries\tectonic-x86_64-pc-windows-msvc.exe" --tectonic-cache $env:RUNNER_TEMP\testcache *>&1 | Tee-Object corpus.txt
+          if ($LASTEXITCODE -ne 0) { ./windows/scripts/report-failure.ps1 "PDF import corpus" corpus.txt; exit 1 }
+      - name: Keep the tested tool
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: windows/src-tauri/pdf2tex
+          key: pdf2tex-${{ hashFiles('Reconstruct/**', 'Vendor/PDFium/**', 'Vendor/miniz/**') }}
+
   windows:
     name: Test and build installer (Windows)
+    needs: pdf2tex
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -42,6 +94,14 @@ jobs:
       - name: Tectonic and its package cache
         shell: pwsh
         run: ./windows/scripts/prepare-windows.ps1
+      - name: Reuse the PDF import engine
+        uses: actions/cache/restore@v4
+        with:
+          path: windows/src-tauri/pdf2tex
+          key: pdf2tex-${{ hashFiles('Reconstruct/**', 'Vendor/PDFium/**', 'Vendor/miniz/**') }}
+      - name: PDF import engine
+        shell: pwsh
+        run: ./Reconstruct/build-windows.ps1
       - name: Core tests
         working-directory: windows/core
         shell: pwsh
@@ -50,6 +110,7 @@ jobs:
           Copy-Item -Recurse ..\texcache $env:RUNNER_TEMP\testcache
           $env:BIVIO_TECTONIC = (Resolve-Path ..\src-tauri\binaries\tectonic-x86_64-pc-windows-msvc.exe).Path
           $env:BIVIO_TECTONIC_CACHE = "$env:RUNNER_TEMP\testcache"
+          $env:BIVIO_PDF2TEX = (Resolve-Path ..\src-tauri\pdf2tex\pdf2tex.exe).Path
           cargo build --example knownfolder
           cargo test --no-fail-fast -- --nocapture 2>&1 | Tee-Object core-tests.txt
           if ($LASTEXITCODE -ne 0) { ../scripts/report-failure.ps1 "Core tests" core-tests.txt; exit 1 }
@@ -64,11 +125,14 @@ jobs:
         run: |
           $setup = Get-ChildItem windows\target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
           Start-Process $setup.FullName -ArgumentList "/S" -Wait
-          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic" } | Select-Object -First 1
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic|pdf2tex" } | Select-Object -First 1
           Write-Host "Installed: $($exe.FullName)"
           Get-ChildItem $exe.DirectoryName | Format-Table Name, Length | Out-Host
-          foreach ($f in "Bivio.txt", "Tectonic.txt", "Interface packages.txt", "Rust crates.txt") {
+          foreach ($f in "Bivio.txt", "Tectonic.txt", "Interface packages.txt", "Rust crates.txt", "PDFium.txt", "miniz.txt", "Swift runtime.txt") {
             if (-not (Test-Path (Join-Path $exe.DirectoryName "licenses\$f"))) { throw "The installer left out licenses\$f" }
+          }
+          foreach ($f in "pdf2tex.exe", "pdfium.dll", "swiftCore.dll") {
+            if (-not (Test-Path (Join-Path $exe.DirectoryName "pdf2tex\$f"))) { throw "The installer left out pdf2tex\$f" }
           }
           $sample = "$env:RUNNER_TEMP\Sample Report"
           Copy-Item -Recurse "Examples\Sample Report" $sample
@@ -98,7 +162,7 @@ jobs:
           npm ci --silent
           Copy-Item ..\windows\mcp-tuning.json tuning.json
           Pop-Location
-          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic" } | Select-Object -First 1
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic|pdf2tex" } | Select-Object -First 1
           $sample = "$env:RUNNER_TEMP\Agent Report"
           Copy-Item -Recurse "Examples\Sample Report" $sample
           $env:BIVIO_OPEN = $sample
@@ -111,7 +175,7 @@ jobs:
       - name: One app at a time
         shell: pwsh
         run: |
-          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic" } | Select-Object -First 1
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Bivio" -Filter *.exe -Recurse | Where-Object { $_.Name -notmatch "uninstall|tectonic|pdf2tex" } | Select-Object -First 1
           Copy-Item -Recurse "Examples\Sample Report" "$env:RUNNER_TEMP\First"
           Copy-Item -Recurse "Examples\Welcome" "$env:RUNNER_TEMP\Second"
           node MCP/tests/windows-single-instance.mjs $exe.FullName "$env:RUNNER_TEMP\First" "$env:RUNNER_TEMP\Second"
@@ -131,6 +195,7 @@ jobs:
 
   updates:
     name: Updating from one version to the next (Windows)
+    needs: pdf2tex
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -155,6 +220,14 @@ jobs:
       - name: Tectonic and its package cache
         shell: pwsh
         run: ./windows/scripts/prepare-windows.ps1
+      - name: Reuse the PDF import engine
+        uses: actions/cache/restore@v4
+        with:
+          path: windows/src-tauri/pdf2tex
+          key: pdf2tex-${{ hashFiles('Reconstruct/**', 'Vendor/PDFium/**', 'Vendor/miniz/**') }}
+      - name: PDF import engine
+        shell: pwsh
+        run: ./Reconstruct/build-windows.ps1
       - name: Install interface packages
         working-directory: windows
         run: npm ci

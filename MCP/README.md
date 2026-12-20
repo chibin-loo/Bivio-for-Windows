@@ -69,6 +69,10 @@ Symbol search returns catalog IDs, LaTeX commands, required imports and text/mat
 
 See [../BUILDING.md](../BUILDING.md) for updating the app, generated MCP bundles and installed plugin together. The official-SDK integration suite discovers all 34 advertised tools and exercises these feature workflows alongside source, compile/export, file and SyncTeX regressions.
 
+## Importing a PDF (Windows)
+
+`import_pdf` takes absolute `pdf_path` and new `project_path` paths, and needs no `session_id`. It rebuilds the PDF as a project with editable source, offline and in a sandbox, and returns `project_path`, `opened`, `report`, `warnings` and the new `state`. The project opens only if the current work has not changed. `get_state.importing_pdf` reports activity. The tool is listed on Windows only, so the count there is 35.
+
 ## Preview controls
 
 The app uses File → Export PDF and a View menu for Zoom In, Zoom Out, Fit PDF to Window, Build Log and Show Page Number. The old preview footer controls are removed. The optional page badge defaults to off and never changes PDF contents.

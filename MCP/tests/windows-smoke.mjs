@@ -22,7 +22,7 @@ const passed = [];
 const record = (what) => { passed.push(what); console.log('ok -', what); };
 let session;
 async function tool(name, args = {}, expectedError) {
-  const withSession = ['get_state', 'open_project', 'create_project'].includes(name) ? args : { session_id: session, ...args };
+  const withSession = ['get_state', 'open_project', 'create_project', 'import_pdf'].includes(name) ? args : { session_id: session, ...args };
   const result = await client.callTool({ name, arguments: withSession });
   const data = result.structuredContent ?? JSON.parse(result.content[0].text);
   if (expectedError) {
@@ -286,6 +286,25 @@ assert.equal(path.resolve(exportedSecond.path).toLowerCase(), path.resolve(secon
 const secondText = (await tool('get_pdf_text', { page: 1 })).text;
 assert.ok(secondText.includes('Second Project') && !secondText.includes('Agent Report'), secondText.slice(0, 300));
 record("switching projects during a compile doesn't mix up their PDFs");
+
+// A PDF comes back as a project with editable source, which opens and compiles.
+await tool('set_options', { auto: false });
+const pdf = exportedSecond.path, rebuilt = project + ' Rebuilt';
+await tool('import_pdf', { pdf_path: 'report.pdf', project_path: rebuilt }, 'INVALID_ARGUMENT');
+await tool('import_pdf', { pdf_path: pdf, project_path: second }, 'ALREADY_EXISTS');
+await tool('import_pdf', { pdf_path: path.join(second, 'none.pdf'), project_path: rebuilt }, 'INVALID_PDF');
+const imported = await tool('import_pdf', { pdf_path: pdf, project_path: rebuilt });
+assert.equal(imported.opened, true, JSON.stringify(imported));
+assert.ok(imported.report.pages >= 3, JSON.stringify(imported.report));
+session = imported.state.session_id;
+assert.equal(path.resolve(imported.state.project_path).toLowerCase(), path.resolve(rebuilt).toLowerCase());
+assert.equal(imported.state.importing_pdf, false);
+const source = (await tool('read_file', { path: 'main.tex' })).text;
+for (const expected of ['Second Project', '\\section{', '\\begin{document}']) assert.ok(source.includes(expected), `the rebuilt source has no ${expected}: ${source.slice(0, 1500)}`);
+const rebuiltBuild = await tool('compile');
+assert.equal(rebuiltBuild.success, true, JSON.stringify(rebuiltBuild));
+assert.ok((await tool('get_pdf_text', { page: 1 })).text.includes('Second Project'));
+record(`import_pdf: ${imported.report.pages} pages back as LaTeX, opened and compiled`);
 
 await tool('set_options', { auto: true });
 console.log(`\nAgent smoke test: ${passed.length} checks passed.`);

@@ -40,7 +40,7 @@ jobs:
           $updates = if ($key) { "true" } else { "false" }
           "UPDATES=$updates" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $runs = (gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/check-runs?per_page=100" | ConvertFrom-Json).check_runs
-          foreach ($name in "Test and build installer (Windows)", "Updating from one version to the next (Windows)") {
+          foreach ($name in "PDF import engine (Windows)", "Test and build installer (Windows)", "Updating from one version to the next (Windows)") {
             if (-not ($runs | Where-Object { $_.name -eq $name -and $_.conclusion -eq "success" })) { throw "'$name' hasn't passed for this commit. Tag it after its checks are green." }
           }
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -51,6 +51,9 @@ jobs:
       - name: Tectonic and its package cache
         shell: pwsh
         run: ./windows/scripts/prepare-windows.ps1
+      - name: PDF import engine
+        shell: pwsh
+        run: ./Reconstruct/build-windows.ps1
       - name: Install interface packages
         working-directory: windows
         run: npm ci

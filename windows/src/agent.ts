@@ -8,6 +8,7 @@ import { search as searchSymbols, imports, catalogSymbol, symbolCount } from "./
 import { COMMAND_IDS, type SymbolFormat } from "./latex";
 import { makeBinding, type Binding } from "./shortcuts";
 import type { SettingsPane } from "./settings";
+import { ImportError, isPdf, type Imported } from "./pdfimport";
 
 export interface AgentProject { root: string; name: string; main: string | null; engine: string; files: { path: string; isDir: boolean }[] }
 export interface AgentBuild {
@@ -37,6 +38,9 @@ export interface AgentContext {
   /** Why the last flush returned false. */
   saveProblem(): "conflict" | "failed" | null;
   open(path: string, create: boolean): Promise<void>;
+  /** Is a PDF being imported? */
+  importing(): boolean;
+  importPdf(pdf: string, destination: string): Promise<Imported & { opened: boolean }>;
   openFile(path: string): Promise<boolean>;
   viewPdf(path: string): Promise<void>;
   refresh(): Promise<void>;
@@ -151,7 +155,7 @@ async function state(ctx: AgentContext) {
     session_id: ctx.sessionId(), project_path: p?.root ?? null, project_name: p?.name ?? null, main_document: p?.main ?? null,
     open_file: ctx.current(), dirty: ctx.dirty(), sha256: ctx.current() ? await sha(ctx.editorText()) : null,
     selection: { start_utf16: sel.start, length_utf16: sel.length }, engine: p?.engine ?? null, engines: engines.filter((e) => e.available).map((e) => e.id),
-    auto: ctx.auto(), building: ctx.building(), last_build: b ? { success: b.success, summary: b.summary, seconds: b.seconds } : null,
+    auto: ctx.auto(), building: ctx.building(), importing_pdf: ctx.importing(), last_build: b ? { success: b.success, summary: b.summary, seconds: b.seconds } : null,
     pdf_path: await invoke<string | null>("build_pdf_path"), pdf_current: Boolean(b?.success) && !ctx.pdfStale() && !ctx.dirty(),
     pdf_zoom: ctx.zoomState().zoom, pdf_fit: ctx.zoomState().fit, build_log_visible: ctx.logVisible(), platform: "windows",
   };
@@ -185,7 +189,7 @@ function symbolInfo(i: number) {
 }
 
 async function run(ctx: AgentContext, method: string, params: Record<string, unknown>): Promise<unknown> {
-  const unsessioned = ["get_state", "open_project", "create_project"];
+  const unsessioned = ["get_state", "open_project", "create_project", "import_pdf"];
   if (!unsessioned.includes(method)) {
     if (!ctx.project()) fail("NO_PROJECT", "No project is open. Use open_project first.");
     if (params.session_id !== ctx.sessionId()) fail("STALE_SESSION", "session_id doesn't match the open project. Call get_state again.");
@@ -198,6 +202,19 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       if (ctx.project()) await saved(ctx);
       await ctx.open(String(params.path ?? ""), method === "create_project");
       return state(ctx);
+    case "import_pdf": {
+      const pdf = String(params.pdf_path ?? ""), destination = String(params.project_path ?? "");
+      if (![pdf, destination].every((p) => /^([a-z]:[\\/]|\\\\[^\\])/i.test(p))) fail("INVALID_ARGUMENT", "pdf_path and project_path must be absolute paths.");
+      if (!isPdf(pdf)) fail("INVALID_PDF", "pdf_path must name a .pdf file.");
+      if (ctx.project()) await saved(ctx);
+      try {
+        const made = await ctx.importPdf(pdf, destination);
+        return { project_path: made.project, opened: made.opened, report: made.report, warnings: made.warnings, state: await state(ctx) };
+      } catch (e) {
+        if (e instanceof ImportError) fail(e.code, e.message);
+        throw e;
+      }
+    }
     case "list_files": {
       const p = ctx.project()!;
       return { files: p.files.map((f) => ({ path: f.path, type: f.isDir ? "folder" : "file", editable: !f.isDir && TEXT.test(f.path), main: f.path === p.main, open: f.path === ctx.current() })) };

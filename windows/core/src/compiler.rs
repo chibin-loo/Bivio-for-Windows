@@ -17,7 +17,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 pub const PROCESSOR_TIME_MARGIN: u64 = 60;
 const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// Each project builds in an app container of its own, named by this and the project's path.
-const CONTAINER_PREFIX: &str = "Bivio.TeX.";
+pub(crate) const CONTAINER_PREFIX: &str = "Bivio.TeX.";
 /// Memory cap for one build's processes (Windows job limit).
 const MEMORY_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -234,8 +234,12 @@ impl CancelHandle {
             g.kill();
         }
     }
-    fn is_requested(&self) -> bool {
+    pub(crate) fn is_requested(&self) -> bool {
         self.requested.load(Ordering::SeqCst)
+    }
+    /// What cancel() ends from now on.
+    pub(crate) fn watch(&self, guard: Option<Arc<procctl::Guard>>) {
+        *self.running.lock().unwrap() = guard;
     }
 }
 

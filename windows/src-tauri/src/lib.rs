@@ -5,6 +5,7 @@ mod bridge;
 mod updates;
 
 use bivio_core::installer::{self, Inventory, Ledger, MissingPackage};
+use bivio_core::pdfimport::{self, Importer};
 use bivio_core::synctex::{Hit, ProjectSync, SyncTex};
 use bivio_core::{compiler, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
 use serde::Serialize;
@@ -28,6 +29,9 @@ struct AppState {
     last_good: Mutex<Option<GoodBuild>>,
     /// One build, install or uninstall at a time.
     building: Mutex<()>,
+    /// One PDF import at a time, beside any build. Its own Stop.
+    importing: Mutex<()>,
+    import_cancel: CancelHandle,
     /// SyncTeX for the last good build, read on first use: (build folder, parsed).
     sync: Mutex<Option<(PathBuf, Arc<ProjectSync>)>>,
     generation: AtomicU64,
@@ -199,6 +203,41 @@ fn open_project(state: State<AppState>, path: String) -> Res<ProjectInfo> {
 fn create_project(state: State<AppState>, path: String) -> Res<ProjectInfo> {
     let p = Project::create(Path::new(&path), default_engine_with(&state.compiler, chosen_default(&state))).map_err(e)?;
     Ok(install(&state, p))
+}
+
+/// pdf2tex, in a folder of its own in the resources; BIVIO_PDF2TEX names another for development.
+fn find_pdf2tex(resources: &Path) -> PathBuf {
+    std::env::var_os("BIVIO_PDF2TEX").map(PathBuf::from).unwrap_or_else(|| resources.join("pdf2tex").join(compiler::exe("pdf2tex")))
+}
+
+/// Rebuilds a PDF as a LaTeX project in a new folder. The window decides whether to open it. An
+/// error is "CODE: message", with the macOS app's codes.
+#[tauri::command]
+async fn import_pdf(app: tauri::AppHandle, pdf: String, destination: String) -> Res<pdfimport::Imported> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let Ok(_one_at_a_time) = state.importing.try_lock() else {
+            return Err("BUSY: Another PDF is being imported. Wait for it, or stop it first.".into());
+        };
+        state.import_cancel.reset();
+        wait_until_ready(&state);
+        Importer {
+            tool: find_pdf2tex(&state.resources),
+            scratch: state.builds_root.with_file_name("imports"),
+            cancel: state.import_cancel.clone(),
+            sandbox: true,
+            timeout: pdfimport::TIMEOUT,
+        }
+        .import(Path::new(&pdf), Path::new(&destination))
+        .map_err(|p| format!("{}: {}", p.code, p.message))
+    })
+    .await
+    .map_err(e)?
+}
+
+#[tauri::command]
+fn cancel_import(state: State<AppState>) {
+    state.import_cancel.cancel();
 }
 
 /// An editable copy of the bundled sample report in Documents\Bivio Samples; the original is unchanged.
@@ -913,6 +952,8 @@ pub fn run() {
                 builds_root: app.path().app_cache_dir()?.join("builds"),
                 last_good: Mutex::new(None),
                 building: Mutex::new(()),
+                importing: Mutex::new(()),
+                import_cancel: CancelHandle::default(),
                 sync: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 session: AtomicU64::new(0),
@@ -928,6 +969,8 @@ pub fn run() {
             open_project,
             create_project,
             open_sample,
+            import_pdf,
+            cancel_import,
             project_info,
             read_file,
             write_file,

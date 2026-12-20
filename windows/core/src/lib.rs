@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod installer;
 pub mod procctl;
 pub mod packages;
+pub mod pdfimport;
 pub mod project;
 pub mod reasons;
 pub mod symbols;

@@ -4,7 +4,8 @@
     "resources": {
       "../../Examples/": "examples/",
       "licenses/": "licenses/",
-      "../texcache/": "TeXCache/"
+      "../texcache/": "TeXCache/",
+      "pdf2tex/": "pdf2tex/"
     }
   }
 }

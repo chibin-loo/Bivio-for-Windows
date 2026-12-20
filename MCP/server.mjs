@@ -92,6 +92,8 @@ const tools=[
  ['get_state','Read live project, open file, dirty editor hash, selection, build status, PDF/export paths and session_id.',{},true],
  ['open_project','Open an existing absolute project folder or .tex file. Saves the current buffer first; rejects disk conflicts.',{path:z.string().min(1)},false],
  ['create_project','Create a new absolute project folder with main.tex and open it. Never overwrites an existing folder.',{path:z.string().min(1)},false],
+ // Only where the app can do it: the macOS app of this repository doesn't import PDFs yet.
+ ...(process.platform==='win32'?[['import_pdf','Reconstruct a local PDF into a NEW absolute project folder with editable main.tex, extracted images, TikZ and import-report.json. Runs offline in a sandbox. Opens the project only if current work has not changed; returns opened, report and warnings. No text recognition for scans; does not promise exact text, math or layout recovery.',{pdf_path:z.string().min(1),project_path:z.string().min(1)},false]]:[]),
  ['list_files','List project sidebar files, sizes, types and editable/main flags.',session,true],
  ['read_file','Read UTF-8 source. Returns the live unsaved buffer when this file is open, plus sha256 for conflict-checked editing.',{...session,path:filePath.optional()},true],
  ['open_file','Open a source file in the editor; images and PDFs show in the app preview pane. Saves pending source first.',{...session,path:filePath},false],

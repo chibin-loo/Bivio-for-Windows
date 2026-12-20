@@ -3,6 +3,7 @@ dist/
 target/
 texcache/
 src-tauri/binaries/
+src-tauri/pdf2tex/
 src-tauri/gen/
 src-tauri/licenses/
 node_modules

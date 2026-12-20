@@ -118,6 +118,10 @@ input.new-entry { width: 100%; font: inherit; color: inherit; background: var(--
 #strip .strip-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 #strip button:disabled { opacity: 0.5; }
 #strip button:not(.link) { background: #fff; color: #111; border: none; }
+#import-bar { position: fixed; top: 52px; left: 50%; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; max-width: 80vw; padding: 8px 8px 8px 14px; background: var(--strip); color: #fff; border-radius: 8px; box-shadow: 0 4px 16px var(--shadow); z-index: 20; }
+#import-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#import-bar button { background: #fff; color: #111; border: none; flex-shrink: 0; }
+#import-bar button:disabled { opacity: 0.5; }
 #conflict { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: var(--strip); color: #fff; flex-shrink: 0; }
 #conflict .conflict-text { flex: 1; min-width: 0; }
 #conflict button { background: #fff; color: #111; border: none; flex-shrink: 0; }

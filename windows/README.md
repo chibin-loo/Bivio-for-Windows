@@ -38,10 +38,12 @@ Bivio-Windows-installer**; you need to be signed in to GitHub).
 - **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), filter by what is installed, read what a package does, install or uninstall it, and add it to the preamble. When a document needs packages or fonts that aren't installed, the bar above the PDF lists them all, with one **Install** button; see below.
 - **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview; keyboard shortcuts for compiling and the formatting commands, with the macOS app's checks for keys already in use.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
+- **Import a PDF as LaTeX** (**Open… → PDF as LaTeX Project…**, the start screen, or Open with on a `.pdf`): rebuilds the PDF as a new project with editable source; see below.
 - **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, a sample report, and one running copy: opening a `.tex` file while Bivio runs opens it in the open window.
 
 ### Not ported yet
 
+- Recognizing the text of scanned pages when importing a PDF (the Mac app uses Apple Vision).
 - Typeset previews of the maths in package descriptions (`PackageDescription.swift`).
 - Viewing pictures from Files in the preview pane (PDFs do open there; pictures are shown in Explorer).
 - Tab completion of commands from the document's own `\newcommand`s and repeated commands (`Snippets.swift`); the built-in command list is there.
@@ -93,6 +95,14 @@ For each version: write what is new in `RELEASE_NOTES.md`, push, wait for **Wind
 - Every archive must match the SHA-512 checksum and size TeX Live published, which the bundled catalog carries. It is read in memory and never unpacked as it is: only plain TeX files are written, never over an existing file, and an archive with a path that leads outside, or a program among its TeX files, is refused.
 - The catalog is of one day (`Vendor/TeXCatalog/SOURCE.json`), and CTAN is updated daily. A package that has changed since is refused, as on macOS, until a Bivio with a newer catalog (`scripts/make_catalog.py`); about 2% of packages had changed after 17 days, so refresh the catalog for each release.
 
+## Importing a PDF
+
+A PDF holds letters and their places, not the LaTeX they came from. `pdf2tex` (`Reconstruct/`, the macOS app's importer) works the source out again: paragraphs, headings, lists, tables, math, footnotes, pictures and TikZ drawings. The result is an approximation to check against the original. It suits PDFs made with LaTeX best; labels, your own macros and pages that are only scanned pictures don't come back.
+
+- **Safety:** a PDF is untrusted input, so pdf2tex runs in the build sandbox. It reads a copy of the PDF, writes to one private folder, has no network, and is stopped after two minutes or at 4 GB of memory. `core/src/pdfimport.rs` then accepts only `main.tex`, `import-report.json` and `images/imageN.png` or `.jpg`, within size limits, and copies them into a folder that must not exist yet. A failed or cancelled import leaves nothing behind.
+- **On Windows** it is the same Swift code as on the Mac. Where that uses CoreGraphics and ImageIO, Windows uses PDFium, miniz and a small PDF reader of its own (`Reconstruct/Sources/Core/PDFObjects.swift`, `Pixels.swift`). The app ships it in `pdf2tex\`, with Swift's runtime.
+- **In use:** you can keep working while it runs. The new project opens by itself only if nothing changed meanwhile; otherwise Bivio asks. Opening a PDF with Bivio is something you choose (Open with); the installer doesn't make Bivio the program for `.pdf` files.
+
 ## SyncTeX
 
 The macOS app runs the reference C parser inside its sandbox, because a `.synctex` file is written by a build that a document can shape. `core/src/synctex.rs` is a parser in safe Rust instead, so it needs no sandbox. On the sample report it agrees with the reference `synctex` tool on 90 of 103 inverse searches exactly (99 within two lines). Forward searches land on the reference box for at least 90% of lines; the boxes are merged differently. `core/tests/synctex.rs` keeps those numbers from regressing.
@@ -110,6 +120,7 @@ You need Rust (stable), Node 22, and on Windows the WebView2 runtime (already on
 ```powershell
 cd windows
 pwsh scripts/prepare-windows.ps1   # Tectonic 0.17.0 (checksum-checked) and its package cache
+pwsh ../Reconstruct/build-windows.ps1   # pdf2tex, the PDF importer (installs Swift, about 2 GB, if it is missing)
 npm ci
 npx tauri build                     # target/release/bundle/nsis/*-setup.exe
 ```
@@ -119,10 +130,11 @@ On Linux (for development), install the WebKitGTK 4.1 development packages and T
 
 ### Tests
 
-- `cargo test -p bivio-core` (from `windows/`): failure explanations, compiling (TeX Live / Tectonic if present), projects, SyncTeX against the reference tool, symbols against the held-out handwriting, and on Windows the sandbox.
+- `cargo test -p bivio-core` (from `windows/`): failure explanations, compiling (TeX Live / Tectonic if present), projects, SyncTeX against the reference tool, symbols against the held-out handwriting, and on Windows the sandbox. With `BIVIO_PDF2TEX` naming `pdf2tex.exe`, also importing real PDFs.
 - **The app's self-test:** `BIVIO_OPEN=<project> BIVIO_SELFTEST=<report.json>` opens the project and checks the whole window. It covers the PDF, scrolling in both panes, SyncTeX both ways, symbols, files, and the failure strip, then writes a report and quits. CI runs it in the installed app.
 - `node MCP/tests/windows-smoke.mjs --project <folder>` with the app running: the assistant tools.
+- **The PDF importer:** `Reconstruct/build-windows.ps1 -Tests` also builds `build/reconstruct/pdf2tex-tests.exe`. It compiles each document in `Reconstruct/Tests/corpus`, rebuilds it from its PDF, compiles that and compares the two PDFs. CI runs it whenever the importer changes.
 
 ## Licenses
 
-As for the macOS app: Bivio is MIT; the symbol catalog and previews are MIT and the handwriting data is ODbL (`Vendor/Symbols/UPSTREAM.md`); Tectonic is MIT. The installer puts these texts, and those of the JavaScript packages and Rust crates in the app, in the `licenses` folder where Bivio is installed.
+As for the macOS app: Bivio is MIT; the symbol catalog and previews are MIT and the handwriting data is ODbL (`Vendor/Symbols/UPSTREAM.md`); Tectonic is MIT; the PDF importer brings PDFium (BSD), miniz (MIT) and the Swift runtime (Apache-2.0). The installer puts these texts, and those of the JavaScript packages and Rust crates in the app, in the `licenses` folder where Bivio is installed.

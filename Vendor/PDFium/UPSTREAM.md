@@ -9,6 +9,9 @@ fonts, sizes and positions, vector paths, images, links, bookmarks and page rend
 - Pinned SHA-256 of the asset: `c300f2e27aa33b08d68ca0170491a0d99197eea932f63b817d57745d0ab22ca0`,
   the digest GitHub publishes for it. `Reconstruct/build.sh` downloads it into `build/vendor/`,
   checks the digest and refuses anything else; `PDFIUM_DIR` points it at another build instead.
+- On Windows: asset `pdfium-win-x64.tgz` of the same release, pinned SHA-256
+  `7af887b8d1644395b5b2f536c67e58c8901e6cd5d3ae78b6d1aa94e6cb92017f`, downloaded and checked by
+  `Reconstruct/build-windows.ps1`.
 - Build flags of that release (`args.gn`): no V8, no XFA, release build, `target_cpu = "arm64"`.
 - The library links only system frameworks (AppKit, CoreGraphics, CoreFoundation, Foundation).
 

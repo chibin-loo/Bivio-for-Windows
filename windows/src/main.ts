@@ -11,6 +11,7 @@ import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
 import { startAgent } from "./agent";
 import { Updates } from "./updates";
+import { isPdf, PdfImport } from "./pdfimport";
 import { type CatalogEntry, type InstallResult, type MissingPackage, PackagePanel } from "./packages";
 import { binding, commandFor, display, onShortcutsChanged, resetShortcuts, setShortcut, SHORTCUTS, type Binding } from "./shortcuts";
 import { applyAppearance, loadAppearance, openSettings, saveAppearance, normalize, availableFonts, SCHEMES, LINE_SPACINGS, FONT_SIZES, DEFAULTS, type Appearance, type SettingsPane } from "./settings";
@@ -130,6 +131,12 @@ const updates = new Updates($<HTMLButtonElement>("btn-update"), {
   },
 });
 
+const pdfImport = new PdfImport($("import-bar"), {
+  work: () => `${sessionId} ${editCount} ${current}`,
+  open: (path) => openPath(path),
+  status: (text, kind) => status(text, kind),
+});
+
 function status(text: string, kind: "" | "busy" | "ok" | "bad" = "") {
   const el = $("status");
   el.textContent = text;
@@ -144,6 +151,7 @@ function showError(e: unknown) {
 // ── Projects ──────────────────────────────────────────────────────────────────────────────
 
 async function openPath(path: string, command = "open_project") {
+  if (isPdf(path) && command === "open_project") return pdfImport.start(path);
   if (!(await flush())) return;
   try {
     show(await invoke<ProjectInfo>(command, { path }));
@@ -914,7 +922,7 @@ function toggleLog(show?: boolean) {
 // ── Wiring ────────────────────────────────────────────────────────────────────────────────
 
 function wire() {
-  $("btn-open").onclick = (e) => contextMenu(e.clientX, e.clientY + 12, [["TeX File…", chooseTexFile], ["Project Folder…", chooseAndOpen]]);
+  $("btn-open").onclick = (e) => contextMenu(e.clientX, e.clientY + 12, [["TeX File…", chooseTexFile], ["Project Folder…", chooseAndOpen], ["PDF as LaTeX Project…", () => pdfImport.start()]]);
   $("btn-new").onclick = newProject;
   $("btn-compile").onclick = () => compile();
   $("btn-stop").onclick = () => { buildAgain = false; invoke("cancel_build"); };
@@ -984,6 +992,7 @@ function wire() {
   $("w-open").onclick = chooseAndOpen;
   $("w-open-file").onclick = chooseTexFile;
   $("w-new").onclick = newProject;
+  $("w-import").onclick = () => pdfImport.start();
   $("w-sample").onclick = () => invoke<ProjectInfo>("open_sample").then(show).catch(showError);
 
   const insertMenu = $("insert-menu");
@@ -1264,6 +1273,8 @@ function wireAgent() {
     filesChanged,
     flush,
     saveProblem: () => saveProblem,
+    importing: () => pdfImport.busy,
+    importPdf: (pdf, destination) => pdfImport.run(pdf, destination),
     open: async (path, create) => {
       const info = await invoke<ProjectInfo>(create ? "create_project" : "open_project", { path });
       await show(info);
@@ -1299,7 +1310,7 @@ function wireAgent() {
 }
 
 async function start() {
-  // A .tex file opened while Bivio runs (double-click, Open with) comes here.
+  // A .tex file or a PDF opened while Bivio runs (double-click, Open with) comes here.
   listen<string>("open-path", (e) => openPath(e.payload));
   listen<string>("install-progress", (e) => { if (!installing) return; status(e.payload, "busy"); packagePanel.say(e.payload); });
   appearance = await loadAppearance();
@@ -1310,12 +1321,15 @@ async function start() {
   if (selftest) setTimeout(() => (selftest.endsWith("update-test.json") ? updateTest(selftest) : selfTest(selftest)), 0);
   updates.start(await invoke<Record<string, unknown>>("app_settings")).catch(() => {});
   const startup = await invoke<string | null>("startup_path");
-  const target = startup ?? prefs.last;
+  // A PDF opened with Bivio becomes a project; until then the last one is open.
+  const pdfToImport = startup && isPdf(startup) ? startup : null;
+  if (pdfToImport) setTimeout(() => pdfImport.start(pdfToImport), 0);
+  const target = (pdfToImport ? null : startup) ?? prefs.last;
   if (target) {
     try {
       return show(await invoke<ProjectInfo>("open_project", { path: target }));
     } catch {
-      if (!startup) prefs.last = null;
+      if (target === prefs.last) prefs.last = null;
     }
   }
   $("welcome").classList.remove("hidden");

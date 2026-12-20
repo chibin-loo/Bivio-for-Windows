@@ -20,7 +20,16 @@ for (const [from, to] of [
   ["Vendor/Symbols/MIT-LICENSE-recognizer.txt", "MIT-LICENSE-recognizer.txt"],
   ["Vendor/Symbols/ODbL-1.0.txt", "ODbL-1.0.txt"],
   ["Vendor/Symbols/UPSTREAM.md", "UPSTREAM.md"],
+  ["Vendor/miniz/LICENSE", "miniz.txt"],
+  ["Vendor/SwiftRuntime/LICENSE.txt", "Swift runtime.txt"],
+  ["Vendor/SwiftRuntime/NOTICE-swift-foundation.txt", "Swift runtime notices.txt"],
 ]) fs.copyFileSync(path.join(repo, from), path.join(out, to));
+
+// PDFium and the libraries compiled into it, in one file.
+const pdfium = path.join(repo, "Vendor", "PDFium");
+fs.writeFileSync(path.join(out, "PDFium.txt"), [["The pdfium-binaries build", path.join(pdfium, "LICENSE")],
+  ...fs.readdirSync(path.join(pdfium, "licenses")).sort().map((f) => [f.replace(/\.txt$/, ""), path.join(pdfium, "licenses", f)])]
+  .map(([title, file]) => `${"=".repeat(78)}\n${title}\n${"=".repeat(78)}\n\n${fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n").trim()}\n`).join("\n"));
 
 const isLicense = (name) => /^(licen[cs]e|copying|notice|copyright|unlicense)/i.test(name);
 
