@@ -71,7 +71,9 @@ See [../BUILDING.md](../BUILDING.md) for updating the app, generated MCP bundles
 
 ## Importing a PDF (Windows)
 
-`import_pdf` takes absolute `pdf_path` and new `project_path` paths, and needs no `session_id`. It rebuilds the PDF as a project with editable source, offline and in a sandbox, and returns `project_path`, `opened`, `report`, `warnings` and the new `state`. The project opens only if the current work has not changed. `get_state.importing_pdf` reports activity. The tool is listed on Windows only, so the count there is 35.
+`import_pdf` takes absolute `pdf_path` and new `project_path` paths, and needs no `session_id`. It rebuilds the PDF as a project with editable source, offline and in a sandbox, and returns `project_path`, `opened`, `report`, `warnings` and the new `state`. The project opens only if the current work has not changed. `get_state.importing_pdf` reports activity. The project keeps the PDF as `original.pdf`.
+
+`get_pdf_image` returns one page as a PNG image (MCP image content, with its size and region as JSON beside it): the built PDF by default, or a PDF in the project with `path`, such as `original.pdf`. Comparing the two pages shows what an import got wrong, which text alone doesn't: spacing, math, tables and drawings. Images are at most 1568 pixels on the longer side; `region` (PDF points from the page's bottom-left, as `jump_to_pdf` returns) zooms in. Both tools are listed on Windows only, so the count there is 36.
 
 ## Preview controls
 

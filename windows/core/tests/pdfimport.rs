@@ -97,6 +97,7 @@ fn a_pdf_becomes_a_project_that_compiles() {
     assert!(fs::read_dir(destination.join("images")).unwrap().count() >= 1);
     assert_eq!(made.report["pages"], 1);
     assert_eq!(fs::read(&pdf).unwrap(), before, "the original is only read");
+    assert_eq!(fs::read(destination.join(bivio_core::pdfimport::ORIGINAL)).unwrap(), before, "the project keeps the PDF");
     assert_tidy(&s);
     #[cfg(windows)]
     for path in [destination.clone(), destination.join("main.tex"), pdf.clone()] {

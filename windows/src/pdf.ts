@@ -8,6 +8,10 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 export interface Box { x: number; y: number; w: number; h: number }
+export interface PageImage {
+  pages: number; image: string | null; outside?: boolean; pageWidth?: number; pageHeight?: number;
+  width?: number; height?: number; scale?: number; region?: Box;
+}
 
 /** Waits for `work`, but no longer than until the window is hidden (minimized): pdf.js draws in
  *  animation frames, which stop then, so it would wait until the window is shown again. */
@@ -89,6 +93,38 @@ export class PdfView {
   static async pageCount(bytes: ArrayBuffer | Uint8Array): Promise<number> {
     const task = pdfjs.getDocument({ data: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
     try { return (await task.promise).numPages; } finally { task.destroy(); }
+  }
+
+  /** A page of a PDF's bytes (from 1) as a PNG, for assistants to look at: all of it, or a region of
+   *  it in PDF points from its bottom-left corner, at most `maxEdge` pixels on the longer side.
+   *  pdf.js draws for print without animation frames, so this works in a minimized window too. */
+  static async pageImage(bytes: ArrayBuffer | Uint8Array, n: number, region?: Box, maxEdge = 1568): Promise<PageImage> {
+    const task = pdfjs.getDocument({ data: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
+    try {
+      const doc = await task.promise;
+      if (!Number.isInteger(n) || n < 1 || n > doc.numPages) return { pages: doc.numPages, image: null };
+      const page = await doc.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      // The region, from the top-left as pdf.js draws, and within the page.
+      const r = region ?? { x: 0, y: 0, w: base.width, h: base.height };
+      const left = Math.max(0, r.x), right = Math.min(base.width, r.x + r.w);
+      const top = Math.max(0, base.height - (r.y + r.h)), bottom = Math.min(base.height, base.height - r.y);
+      const area = { pages: doc.numPages, pageWidth: base.width, pageHeight: base.height };
+      if (right - left < 1 || bottom - top < 1) return { ...area, image: null, outside: true };
+      // No more than 8 pixels a point: past that a zoom only makes the image bigger.
+      const scale = Math.min(maxEdge / Math.max(right - left, bottom - top), 8);
+      const viewport = page.getViewport({ scale, offsetX: -left * scale, offsetY: -top * scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round((right - left) * scale));
+      canvas.height = Math.max(1, Math.round((bottom - top) * scale));
+      await page.render({ canvas, viewport, intent: "print", background: "#ffffff" }).promise;
+      return {
+        ...area, image: canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, ""), width: canvas.width, height: canvas.height, scale,
+        region: { x: left, y: base.height - bottom, w: right - left, h: bottom - top },
+      };
+    } finally {
+      task.destroy();
+    }
   }
 
   /** "Page 3 of 12": the page under the middle of the preview. */

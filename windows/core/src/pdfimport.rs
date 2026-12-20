@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 // Sources/Tuning.swift: PDFImport.
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_INPUT_BYTES: u64 = 128 << 20;
+/// The imported PDF, kept in the project.
+pub const ORIGINAL: &str = "original.pdf";
 const MAX_SOURCE_BYTES: u64 = 32 << 20;
 const MAX_REPORT_BYTES: u64 = 1 << 20;
 const MAX_IMAGE_BYTES: u64 = 512 << 20;
@@ -111,7 +113,7 @@ impl Importer {
             io::ErrorKind::AlreadyExists => ImportError { code: "ALREADY_EXISTS", message: "Choose a new project folder: there is already something with that name.".into() },
             _ => io_failed("Bivio couldn't make the project folder", e),
         })?;
-        if let Err(e) = publish(&output, &checked, destination) {
+        if let Err(e) = publish(&output, &checked, &input, destination) {
             // Made by this import a moment ago, and holding only what it put there.
             let _ = fs::remove_dir_all(destination);
             return Err(io_failed("Bivio couldn't write the project", e));
@@ -293,12 +295,14 @@ fn check_output(output: &Path) -> Result<Checked, ImportError> {
     Ok(Checked { report, images })
 }
 
-/// Copies the checked files, which leaves the sandbox's permissions on them behind, and sets the
-/// project up for the built-in compiler.
-fn publish(output: &Path, checked: &Checked, destination: &Path) -> io::Result<()> {
+/// Copies the checked files, which leaves the sandbox's permissions on them behind, keeps the PDF
+/// beside them as original.pdf, to compare the rebuilt document with, and sets the project up for
+/// the built-in compiler.
+fn publish(output: &Path, checked: &Checked, pdf: &Path, destination: &Path) -> io::Result<()> {
     let copy = |name: &str| fs::write(destination.join(name), fs::read(output.join(name))?);
     copy("main.tex")?;
     copy("import-report.json")?;
+    io::copy(&mut File::open(pdf)?, &mut File::create(destination.join(ORIGINAL))?)?;
     if !checked.images.is_empty() {
         fs::create_dir(destination.join("images"))?;
         for image in &checked.images {
@@ -369,9 +373,12 @@ mod tests {
         let out = output(tmp.path());
         let project = tmp.path().join("New Project");
         fs::create_dir(&project).unwrap();
-        publish(&out, &check_output(&out).unwrap(), &project).unwrap();
+        let pdf = tmp.path().join("input.pdf");
+        fs::write(&pdf, b"%PDF-1.4 the original").unwrap();
+        publish(&out, &check_output(&out).unwrap(), &pdf, &project).unwrap();
         assert_eq!(fs::read_to_string(project.join("main.tex")).unwrap(), SOURCE);
         assert!(project.join("images/image1.png").is_file() && project.join("import-report.json").is_file());
+        assert_eq!(fs::read(project.join(ORIGINAL)).unwrap(), b"%PDF-1.4 the original");
         let opened = crate::Project::open(&project, crate::Engine::Pdflatex).unwrap();
         assert_eq!(opened.main.as_ref().map(|m| opened.relative(m)).as_deref(), Some("main.tex"));
         assert_eq!(opened.engine, crate::Engine::Builtin);

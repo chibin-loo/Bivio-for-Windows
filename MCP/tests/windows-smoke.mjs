@@ -306,6 +306,34 @@ assert.equal(rebuiltBuild.success, true, JSON.stringify(rebuiltBuild));
 assert.ok((await tool('get_pdf_text', { page: 1 })).text.includes('Second Project'));
 record(`import_pdf: ${imported.report.pages} pages back as LaTeX, opened and compiled`);
 
+// The import keeps its PDF, and an assistant can look at its pages and the rebuild's as images.
+async function image(args) {
+  const result = await client.callTool({ name: 'get_pdf_image', arguments: { session_id: session, ...args } });
+  assert.ok(!result.isError, JSON.stringify(result.structuredContent));
+  const picture = result.content.find((c) => c.type === 'image');
+  assert.equal(picture?.mimeType, 'image/png');
+  const png = Buffer.from(picture.data, 'base64');
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  const about = result.structuredContent;
+  assert.ok(!('image_base64' in about) && about.width_px === png.readUInt32BE(16) && about.height_px === png.readUInt32BE(20), JSON.stringify(about));
+  return { ...about, bytes: png.length };
+}
+assert.ok((await fs.readFile(path.join(rebuilt, 'original.pdf'))).equals(await fs.readFile(pdf)), 'the project keeps the imported PDF');
+const original = await image({ path: 'original.pdf', page: 1 });
+assert.equal(original.pdf, 'original.pdf');
+assert.equal(original.pages, imported.report.pages);
+assert.ok(original.height_px === 1568 && original.width_px < 1568, JSON.stringify(original));
+assert.ok(original.bytes > 20000, `page 1 looks empty: ${original.bytes} bytes`);
+const build = await image({ page: 1 });
+assert.ok(build.pdf === 'build' && build.pdf_current === true && build.height_px === 1568, JSON.stringify(build));
+const zoomed = await image({ path: 'original.pdf', page: 1, region: { x: 72, y: 600, width: 200, height: 100 } });
+assert.ok(zoomed.width_px === 1568 && zoomed.height_px === 784 && zoomed.region.width === 200, JSON.stringify(zoomed));
+await tool('get_pdf_image', { path: 'original.pdf', page: original.pages + 1 }, 'INVALID_RANGE');
+await tool('get_pdf_image', { path: 'original.pdf', region: { x: 5000, y: 5000, width: 10, height: 10 } }, 'INVALID_RANGE');
+await tool('get_pdf_image', { path: 'main.tex' }, 'INVALID_ARGUMENT');
+await tool('get_pdf_image', { path: '../outside.pdf' }, 'OUTSIDE_PROJECT');
+record(`get_pdf_image: the original's page and the rebuild's, whole and zoomed (${original.width_px}×${original.height_px})`);
+
 await tool('set_options', { auto: true });
 console.log(`\nAgent smoke test: ${passed.length} checks passed.`);
 await client.close();

@@ -72,7 +72,7 @@ export class PdfImport {
       const { project, warnings, opened } = await this.run(pdf, destination);
       this.hooks.status(`Imported ${fileName(pdf)}`, "ok");
       const notes = [
-        `Bivio rebuilt ${fileName(pdf)} as LaTeX in “${fileName(project)}”. A PDF doesn't hold its source, so this is a reconstruction: compare it with the original, above all the math, the tables and the page layout.`,
+        `Bivio rebuilt ${fileName(pdf)} as LaTeX in “${fileName(project)}”. A PDF doesn't hold its source, so this is a reconstruction: compare it with the original, above all the math, the tables and the page layout. The project keeps the PDF as original.pdf.`,
         ...warnings.map((w) => `• ${w}`),
       ];
       if (warnings.some((w) => w.startsWith("No extractable text"))) notes.push("Bivio for Windows doesn't recognize the text in scanned pages. Run the PDF through a text recognition (OCR) program first, then import the result.");

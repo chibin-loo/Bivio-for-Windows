@@ -9,6 +9,7 @@ import { COMMAND_IDS, type SymbolFormat } from "./latex";
 import { makeBinding, type Binding } from "./shortcuts";
 import type { SettingsPane } from "./settings";
 import { ImportError, isPdf, type Imported } from "./pdfimport";
+import type { PageImage } from "./pdf";
 
 export interface AgentProject { root: string; name: string; main: string | null; engine: string; files: { path: string; isDir: boolean }[] }
 export interface AgentBuild {
@@ -66,6 +67,7 @@ export interface AgentContext {
   resetShortcuts(): Promise<void>;
   pdfText(page?: number): Promise<{ text: string; pages: number }>;
   pdfPages(bytes: ArrayBuffer): Promise<number>;
+  pdfImage(bytes: ArrayBuffer, page: number, region?: Box): Promise<PageImage>;
   runCommand(id: string, from: number, to: number): void;
 }
 interface Box { x: number; y: number; w: number; h: number }
@@ -400,6 +402,33 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       const { text, pages } = await ctx.pdfText(page);
       if (page !== undefined && (page < 1 || page > pages)) fail("INVALID_RANGE", `The PDF has ${pages} pages.`);
       return { text, pages, page: page ?? null, pdf_current: Boolean(ctx.lastBuild()?.success) && !ctx.pdfStale() && !ctx.dirty() };
+    }
+    case "get_pdf_image": {
+      const page = params.page === undefined ? 1 : Number(params.page);
+      const path = params.path === undefined ? null : relative(ctx, params.path);
+      if (path !== null && !/\.pdf$/i.test(path)) fail("INVALID_ARGUMENT", "Only a PDF can be shown as an image.");
+      let bytes: ArrayBuffer;
+      try {
+        bytes = await invoke<ArrayBuffer>(path === null ? "pdf_bytes" : "project_file_bytes", path === null ? {} : { path });
+      } catch {
+        return fail("NOT_FOUND", path === null ? "There is no PDF yet: compile the document first." : `${path} can't be read.`);
+      }
+      const r = params.region as { x: number; y: number; width: number; height: number } | undefined;
+      if (r && ![r.x, r.y, r.width, r.height].every(Number.isFinite)) fail("INVALID_ARGUMENT", "A region needs x, y, width and height in PDF points.");
+      let shot: PageImage;
+      try {
+        shot = await ctx.pdfImage(bytes, page, r ? { x: r.x, y: r.y, w: r.width, h: r.height } : undefined);
+      } catch {
+        return fail("INVALID_PDF", `${path ?? "The PDF"} isn't a readable PDF.`);
+      }
+      if (!shot.image) fail("INVALID_RANGE", shot.outside ? "That region is outside the page." : `The PDF has ${shot.pages} pages.`);
+      const g = shot.region!;
+      return {
+        image_base64: shot.image, mime_type: "image/png", pdf: path ?? "build", page, pages: shot.pages,
+        page_width: shot.pageWidth, page_height: shot.pageHeight, region: { x: g.x, y: g.y, width: g.w, height: g.h },
+        width_px: shot.width, height_px: shot.height, pixels_per_point: shot.scale,
+        pdf_current: path === null ? Boolean(ctx.lastBuild()?.success) && !ctx.pdfStale() && !ctx.dirty() : null,
+      };
     }
     case "get_file_info": {
       const path = relative(ctx, params.path);

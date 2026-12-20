@@ -1305,6 +1305,7 @@ function wireAgent() {
     resetShortcuts,
     pdfText: (page) => pdf.text(page),
     pdfPages: (bytes) => PdfView.pageCount(bytes),
+    pdfImage: (bytes, page, region) => PdfView.pageImage(bytes, page, region),
     runCommand: (id, from, to) => { editor.runCommand(id, { from, to }); },
   });
 }
