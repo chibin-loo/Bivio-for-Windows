@@ -2,6 +2,7 @@ Bivio can now turn a PDF into an editable LaTeX project. If you have an earlier 
 
 - **Import a PDF as LaTeX:** choose **Open… → PDF as LaTeX Project…**, or right-click a PDF and choose **Open with** → Bivio. Bivio makes a new project with the text, headings, lists, tables, math and pictures it finds. Your PDF is only read, and nothing is uploaded.
   - A PDF does not contain its LaTeX, so the result is a reconstruction. Compare it with the original, above all the math and the tables. It works best with PDFs that were made with LaTeX.
+  - Drawings come back as TikZ pictures, and the new project compiles without an internet connection unless the PDF used a font Bivio doesn't include. In that case, the Packages panel offers to install the font.
   - Scanned pages without selectable text are not recognized.
 - **Fixed:** when another program had just changed the open file, text typed at that moment could be replaced by an older version of the file.
 
