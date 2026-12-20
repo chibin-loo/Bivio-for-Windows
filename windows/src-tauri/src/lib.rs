@@ -8,7 +8,7 @@ use bivio_core::installer::{self, Inventory, Ledger, MissingPackage};
 use bivio_core::synctex::{Hit, ProjectSync, SyncTex};
 use bivio_core::{compiler, BuildFolders, BuildRequest, CancelHandle, Compiler, Engine, FileEntry, Project, TexLive};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,6 +17,8 @@ use tauri::{Emitter, Manager, State};
 
 struct AppState {
     project: Mutex<Option<Project>>,
+    /// The project's files when changed_files last looked. Locked after `project`.
+    seen: Mutex<Seen>,
     compiler: Arc<Compiler>,
     /// Which packages are installed, and which of them came with a click on Install.
     inventory: Inventory,
@@ -39,6 +41,29 @@ struct AppState {
     settings_path: PathBuf,
     /// A file or folder passed on the command line (Open With, double-click on a .tex).
     startup_path: Option<String>,
+}
+
+/// What changed_files compares with.
+#[derive(Default)]
+struct Seen {
+    /// None until the first look at a newly opened project.
+    files: Option<HashMap<String, bivio_core::project::FileStamp>>,
+    /// Counts Bivio's own writes and projects opened: a look that one of them overlaps is dropped.
+    writes: u64,
+}
+
+impl Seen {
+    /// Bivio itself wrote a file, so that isn't a change to report. A file not seen before still is,
+    /// for the sidebar, unless `new` says the window knows about it.
+    fn wrote(&mut self, p: &Project, path: &Path, new: bool) {
+        self.writes += 1;
+        let name = p.relative(path);
+        if let (Some(files), Some(stamp)) = (self.files.as_mut(), bivio_core::project::file_stamp(path)) {
+            if new || files.contains_key(&name) {
+                files.insert(name, stamp);
+            }
+        }
+    }
 }
 
 /// A successful build, with what it was a build of: the project's main document or compiler may
@@ -142,6 +167,9 @@ fn install(state: &AppState, p: Project) -> ProjectInfo {
     let mut project = state.project.lock().unwrap();
     state.session.fetch_add(1, Ordering::SeqCst);
     *state.last_good.lock().unwrap() = None;
+    let mut seen = state.seen.lock().unwrap();
+    seen.files = None;
+    seen.writes += 1;
     *project = Some(p);
     i
 }
@@ -208,7 +236,37 @@ fn read_file(state: State<AppState>, path: String) -> Res<TextFile> {
 
 #[tauri::command]
 fn write_file(state: State<AppState>, path: String, text: String, base: Option<String>) -> Res<u64> {
-    with_project(&state, |p| p.write_text(&path, &text, base.as_deref()))
+    with_project(&state, |p| {
+        let stamp = p.write_text(&path, &text, base.as_deref())?;
+        state.seen.lock().unwrap().wrote(p, &p.resolve(&path)?, false);
+        Ok(stamp)
+    })
+}
+
+/// The project's files that were added, changed or removed since the last call, other than by
+/// Bivio saving or exporting. Off the main thread: the folder may be slow to answer.
+#[tauri::command]
+async fn changed_files(app: tauri::AppHandle) -> Res<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (project, writes) = {
+            let project = state.project.lock().unwrap();
+            let writes = state.seen.lock().unwrap().writes;
+            (project.clone().ok_or("No project is open.")?, writes)
+        };
+        // A folder that isn't answering hasn't lost its files.
+        let Ok(now) = project.file_stamps() else { return Ok(vec![]) };
+        let _no_writes = state.project.lock().unwrap();
+        let mut seen = state.seen.lock().unwrap();
+        if seen.writes != writes {
+            return Ok(vec![]);
+        }
+        let changed = seen.files.as_ref().map(|before| bivio_core::project::changed_files(before, &now)).unwrap_or_default();
+        seen.files = Some(now);
+        Ok(changed)
+    })
+    .await
+    .map_err(e)?
 }
 
 #[tauri::command]
@@ -700,7 +758,11 @@ fn project_file_bytes(state: State<AppState>, path: String) -> Res<Response> {
 fn export_pdf(state: State<AppState>) -> Res<String> {
     let good = current_build(&state).ok_or("There is no successful build to export yet.")?;
     let dest = good.main.with_extension("pdf");
-    std::fs::copy(good.pdf(), &dest).map_err(e)?;
+    with_project(&state, |p| {
+        std::fs::copy(good.pdf(), &dest)?;
+        state.seen.lock().unwrap().wrote(p, &dest, true);
+        Ok(())
+    })?;
     Ok(dest.to_string_lossy().into_owned())
 }
 
@@ -844,6 +906,7 @@ pub fn run() {
             bridge::start(app.handle().clone());
             app.manage(AppState {
                 project: Mutex::new(None),
+                seen: Mutex::default(),
                 compiler,
                 inventory,
                 ledger: Mutex::new(Ledger::open(data.join("Installed Packages.json"))),
@@ -868,6 +931,7 @@ pub fn run() {
             project_info,
             read_file,
             write_file,
+            changed_files,
             file_stamp,
             create_entry,
             set_main,

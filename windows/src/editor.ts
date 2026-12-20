@@ -8,10 +8,10 @@ import {
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { StreamLanguage, bracketMatching, syntaxHighlighting, HighlightStyle, indentOnInput } from "@codemirror/language";
 import { stexMath } from "@codemirror/legacy-modes/mode/stex";
-import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { searchKeymap, highlightSelectionMatches, openSearchPanel } from "@codemirror/search";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, snippet } from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
-import { latexCompletions, formatCommand } from "./latex";
+import { latexCompletions, formatCommand, symbolText, type SymbolFormat } from "./latex";
 
 const highlight = HighlightStyle.define([
   // Colors come from the color scheme (style.css), so Settings changes them without a reload.
@@ -124,6 +124,20 @@ export class SourceEditor {
     const { from, to } = this.view.state.selection.main;
     snippet(text)(this.view, null, from, to);
     this.view.focus();
+  }
+
+  /** Puts a symbol at the cursor, or in place of a range; returns the text it became there. Not a
+   *  snippet: those take \{ for a brace and drop the backslash. */
+  insertSymbol(s: { command: string; math: boolean; text: boolean }, format: SymbolFormat, range?: { from: number; to: number }) {
+    const { from, to } = range ?? this.view.state.selection.main;
+    const insert = symbolText(s, format, this.text.slice(0, from), this.text.slice(to, to + 1));
+    this.view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true });
+    this.view.focus();
+    return insert;
+  }
+
+  openSearch() {
+    openSearchPanel(this.view);
   }
 
   focus() {

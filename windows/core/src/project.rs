@@ -5,6 +5,7 @@
 use crate::compiler::Engine;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -131,6 +132,11 @@ impl Project {
         for c in rel_path.components() {
             match c {
                 Component::Normal(s) => {
+                    // On Windows "part:one.tex" would be a hidden stream of a file called "part":
+                    // the text would seem to vanish.
+                    if cfg!(windows) && s.to_string_lossy().contains(':') {
+                        return Err(err(io::ErrorKind::InvalidInput, "A name can't contain a colon (:)."));
+                    }
                     if HIDDEN_FOLDERS[..3].iter().any(|h| s.eq_ignore_ascii_case(h)) {
                         return Err(err(io::ErrorKind::PermissionDenied, "Project data files can't be opened here."));
                     }
@@ -157,6 +163,15 @@ impl Project {
         let mut out = Vec::new();
         walk(&self.root, &self.root, 0, &mut out);
         out
+    }
+
+    /// Every listed file's size and modification time, to notice changes made by other programs.
+    /// Leaves out the temporary files programs make beside a file while they have it open. Fails
+    /// when the project folder can't be read: that isn't every file being deleted.
+    pub fn file_stamps(&self) -> io::Result<HashMap<String, FileStamp>> {
+        fs::read_dir(&self.root)?;
+        let temporary = |path: &str| path.rsplit('/').next().map(|n| n.starts_with('.') || n.starts_with("~$")).unwrap_or(false);
+        Ok(self.list().into_iter().filter(|f| !f.is_dir && !temporary(&f.path)).filter_map(|f| file_stamp(&self.root.join(&f.path)).map(|s| (f.path, s))).collect())
     }
 
     /// A file's text with "\n" line endings, whatever the file uses: the editor works in those, and
@@ -313,6 +328,21 @@ fn line_ending(text: &str) -> Option<&'static str> {
 /// Modification time in milliseconds, used to notice edits made by another program.
 pub fn stamp(path: &Path) -> Option<u64> {
     fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
+
+/// A file's size and modification time in milliseconds.
+pub type FileStamp = (u64, u64);
+
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    Some((fs::metadata(path).ok()?.len(), stamp(path)?))
+}
+
+/// Files added, changed or removed between two looks at a project, sorted.
+pub fn changed_files(before: &HashMap<String, FileStamp>, now: &HashMap<String, FileStamp>) -> Vec<String> {
+    let mut changed: Vec<String> = now.iter().filter(|(path, s)| before.get(*path) != Some(*s)).map(|(path, _)| path.clone()).collect();
+    changed.extend(before.keys().filter(|path| !now.contains_key(*path)).cloned());
+    changed.sort();
+    changed
 }
 
 pub fn is_tex(p: &Path) -> bool {

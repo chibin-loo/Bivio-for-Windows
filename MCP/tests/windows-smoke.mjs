@@ -7,6 +7,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -229,6 +231,44 @@ if (process.platform === 'win32') {
   assert.equal(show(9), 'False', 'the window should be back');
   record('compiling works while the window is minimized');
 }
+
+// Programs that connect and leave at once don't end the bridge for the next one.
+if (process.platform === 'win32') {
+  const pipe = socket ?? `\\\\.\\pipe\\bivio-agent-${process.env.USERNAME ?? os.userInfo().username}`;
+  for (let i = 0; i < 25; i++) await new Promise((r) => { const c = net.connect(pipe, () => c.destroy()); c.on('error', () => {}); c.on('close', r); });
+  assert.equal((await tool('get_state')).session_id, session);
+  record('the bridge outlives clients that hang up');
+}
+
+// A symbol goes into a formula as it is, and gets $…$ outside one.
+await tool('create_file', { path: 'notes/symbols.tex', text: 'Let $x + y$ be.\n' });
+await tool('open_file', { path: 'notes/symbols.tex' });
+const alpha = (await tool('search_symbols', { query: '\\alpha' })).symbols.find((s) => s.command === '\\alpha');
+const brace = (await tool('search_symbols', { query: '\\{' })).symbols.find((s) => s.command === '\\{');
+const put = async (id, at) => tool('insert_symbol', { expected_sha256: (await tool('read_file', { path: 'notes/symbols.tex' })).sha256, symbol_id: id, start_utf16: at, length_utf16: 0 });
+await put(alpha.id, 'Let $x + '.length);
+await put(brace.id, 0);
+assert.match((await tool('read_file', { path: 'notes/symbols.tex' })).text, /^\$?\\\{\$?Let \$x \+ \\alpha y\$ be\.\n$/);
+await tool('open_file', { path: 'report.tex' });
+record('insert_symbol knows math from text, and keeps \\{ whole');
+
+// Another program changes a file that isn't open: the PDF is out of date, and Auto compiles again.
+// The files made above are noticed first, so the change below is the one that counts.
+await new Promise((r) => setTimeout(r, 3000));
+await tool('compile');
+assert.equal((await tool('get_state')).pdf_current, true);
+await fs.writeFile(path.join(project, 'notes', 'outside.tex'), 'From another program.\n');
+const eventually = async (what, want) => {
+  for (let i = 0; i < 60; i++) { if (want(await tool('get_state'))) return; await new Promise((r) => setTimeout(r, 250)); }
+  assert.fail(what);
+};
+await eventually('a changed file must make the PDF out of date', (s) => !s.pdf_current);
+assert.ok((await tool('list_files')).files.some((f) => f.path === 'notes/outside.tex'));
+await tool('set_options', { auto: true });
+await fs.writeFile(path.join(project, 'notes', 'outside.tex'), 'Changed by another program.\n');
+await eventually('Auto must compile after a file changed', (s) => s.pdf_current && !s.building);
+await tool('set_options', { auto: false });
+record('files changed by other programs are listed and, with Auto, compiled');
 
 // Opening another project while this one compiles: its PDF must not become the other's.
 const second = project + ' Two';

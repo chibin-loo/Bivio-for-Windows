@@ -83,3 +83,91 @@ fn saving_never_overwrites_another_programs_change() {
     p.write_text("notes.tex", "back\n", Some("theirs\n")).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), "back\n");
 }
+
+#[test]
+fn changes_by_other_programs_are_noticed() {
+    use bivio_core::project::changed_files;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Project::create(&tmp.path().join("p"), Engine::Builtin).unwrap();
+    fs::write(p.root.join("refs.bib"), "one").unwrap();
+    fs::write(p.root.join("old.tex"), "x").unwrap();
+    let before = p.file_stamps().unwrap();
+    assert!(changed_files(&before, &p.file_stamps().unwrap()).is_empty());
+
+    fs::write(p.root.join("refs.bib"), "one two").unwrap();
+    fs::create_dir(p.root.join("figures")).unwrap();
+    fs::write(p.root.join("figures/plot.pdf"), "x").unwrap();
+    fs::remove_file(p.root.join("old.tex")).unwrap();
+    // Temporary files beside open documents, and Bivio's own data, aren't changes.
+    fs::write(p.root.join("~$notes.docx"), "x").unwrap();
+    fs::write(p.root.join(".main.tex.swp"), "x").unwrap();
+    fs::write(p.root.join(".bivio/other.json"), "{}").unwrap();
+    assert_eq!(changed_files(&before, &p.file_stamps().unwrap()), ["figures/plot.pdf", "old.tex", "refs.bib"]);
+
+    // A folder that can't be read isn't a project whose files were all deleted.
+    fs::remove_dir_all(&p.root).unwrap();
+    assert!(p.file_stamps().is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_with_a_colon_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Project::create(&tmp.path().join("p"), Engine::Builtin).unwrap();
+    assert!(p.create_entry("part:one.tex", false).is_err());
+    assert!(p.rename_entry("main.tex", "part:one.tex").is_err());
+    assert!(!p.root.join("part").exists() && p.root.join("main.tex").is_file());
+}
+
+/// The copy of the project that sandboxed builds read.
+#[test]
+fn the_builds_copy_follows_the_project() {
+    use bivio_core::compiler::sync_mirror;
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("p"), tmp.path().join("copy"));
+    fs::create_dir(&from).unwrap();
+    let set_read_only = |on: bool| {
+        let mut permissions = fs::metadata(from.join("figure.txt")).unwrap().permissions();
+        permissions.set_readonly(on);
+        fs::set_permissions(from.join("figure.txt"), permissions).unwrap();
+    };
+    fs::write(from.join("main.tex"), "main").unwrap();
+    fs::write(from.join("figure.txt"), "old").unwrap();
+    set_read_only(true);
+    sync_mirror(&from, &to).unwrap();
+
+    // A read-only file can still be replaced, and removed, in the copy.
+    set_read_only(false);
+    fs::write(from.join("figure.txt"), "newer").unwrap();
+    set_read_only(true);
+    sync_mirror(&from, &to).unwrap();
+    assert_eq!(fs::read_to_string(to.join("figure.txt")).unwrap(), "newer");
+    set_read_only(false);
+    fs::remove_file(from.join("figure.txt")).unwrap();
+    sync_mirror(&from, &to).unwrap();
+    assert!(!to.join("figure.txt").exists());
+    assert!(sync_mirror(&tmp.path().join("nowhere"), &to).is_err());
+}
+
+/// A file another program has locked is left out of the copy; it doesn't stop the build.
+#[cfg(windows)]
+#[test]
+fn a_locked_file_does_not_stop_a_build() {
+    use bivio_core::compiler::sync_mirror;
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("p"), tmp.path().join("copy"));
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("main.tex"), "main").unwrap();
+    fs::write(from.join("data.xlsx"), "old").unwrap();
+    sync_mirror(&from, &to).unwrap();
+    fs::write(from.join("data.xlsx"), "newer").unwrap();
+    fs::write(from.join("main.tex"), "main again").unwrap();
+    let held = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(from.join("data.xlsx")).unwrap();
+    sync_mirror(&from, &to).unwrap();
+    assert_eq!(fs::read_to_string(to.join("main.tex")).unwrap(), "main again");
+    assert!(!to.join("data.xlsx").exists(), "an old copy must not stand in for it");
+    drop(held);
+    sync_mirror(&from, &to).unwrap();
+    assert_eq!(fs::read_to_string(to.join("data.xlsx")).unwrap(), "newer");
+}

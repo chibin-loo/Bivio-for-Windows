@@ -51,6 +51,9 @@ let saving: Promise<boolean> | null = null;
 /** Why the last save didn't happen; the edits stay in the editor and are tried again. */
 let saveProblem: "conflict" | "failed" | null = null;
 let building = false;
+/** Changes to the project's files seen on disk that the sidebar doesn't show yet. */
+let listStale = false;
+let checkingFiles = false;
 /** Packages are installing: builds wait until that's done. */
 let installing = false;
 let buildAgain = false;
@@ -81,7 +84,7 @@ async function setAppearance(a: Appearance) {
   applyAppearance(a);
   await saveAppearance(a);
 }
-const symbolPanel = new SymbolPanel($("symbols"), { insert: (text) => editor.insert(text), addImports: (lines) => addToPreamble(lines) });
+const symbolPanel = new SymbolPanel($("symbols"), { insert: (s, format) => editor.insertSymbol(s, format), addImports: (lines) => addToPreamble(lines) });
 const packagePanel = new PackagePanel($("packages"), {
   addImports: (lines) => addToPreamble(lines),
   onOpen: () => symbolPanel.toggle(false),
@@ -114,7 +117,7 @@ async function addToPreamble(lines: string[]) {
     editor.view.dispatch({ changes: { from: at, insert } });
   } else {
     await invoke("write_file", { path: project.main, text: text.slice(0, at) + insert + text.slice(at), base: text });
-    if (prefs.auto) compile();
+    filesChanged();
   }
   status(`Added ${missing.join(", ")}`, "ok");
 }
@@ -423,7 +426,10 @@ function newEntry(folder: boolean) {
  *  can't be saved: it stays open then, so they aren't lost. */
 async function openFile(path: string): Promise<boolean> {
   if (path === current) return true;
+  const unbuilt = dirty;
   if (!(await flush())) return false;
+  // Saved here instead of by the timer, which would have compiled it.
+  if (unbuilt && prefs.auto) rebuild();
   try {
     const file = await invoke<{ text: string; stamp: number }>("read_file", { path });
     if (!(await flush())) return false; // typed while it was being read
@@ -453,6 +459,12 @@ function edited() {
     if ((await flush()) && prefs.auto) compile();
   }, SAVE_DELAY);
   scheduleOutline();
+}
+
+/** Ctrl+S: saves now and, with Auto on, compiles, as the save after a pause in typing does. */
+async function saveNow() {
+  const unbuilt = dirty;
+  if ((await flush()) && unbuilt && prefs.auto) compile();
 }
 
 /** Saves the editor's text if it changed. False if it couldn't: callers must then leave the
@@ -557,6 +569,34 @@ async function watch() {
   } catch { /* the file went away; the next refresh shows it */ }
 }
 
+/** Notices changes to the project's other files (a figure, a chapter, the bibliography) by any
+ *  program: the sidebar shows them and, with Auto on, the document compiles again. */
+async function watchProject() {
+  if (!project || checkingFiles) return;
+  checkingFiles = true;
+  const session = sessionId;
+  try {
+    const changed = await invoke<string[]>("changed_files");
+    if (session !== sessionId) return;
+    if (changed.length) listStale = true;
+    if (changed.some((path) => path !== current)) filesChanged(); // watch() looks after the open file
+    // Not while a name is being typed in the sidebar: drawing it again would take the box away.
+    if (listStale && !$("files").querySelector("input")) {
+      listStale = false;
+      await refreshFiles();
+    }
+  } catch { /* the project closed, or its folder isn't answering: the next check tries again */ } finally {
+    checkingFiles = false;
+  }
+}
+
+/** A file of the project other than the open one changed on disk: the PDF doesn't show it yet. */
+function filesChanged() {
+  pdfStale = true;
+  editCount++;
+  if (prefs.auto && !dirty) rebuild(); // unsaved edits compile when they're saved
+}
+
 // ── Outline ───────────────────────────────────────────────────────────────────────────────
 
 let outlineTimer = 0;
@@ -653,6 +693,23 @@ async function compile(allowDownloads = false): Promise<Build | null> {
     $("btn-compile").classList.remove("hidden");
     if (buildAgain) compile();
   }
+}
+
+/** Compiles, after the build under way if there is one (compile() stops that one instead). */
+function rebuild() {
+  if (building) buildAgain = true;
+  else compile();
+}
+
+/** Compiles until the PDF shows everything saved so far. False if the document doesn't compile. */
+async function bringPdfUpToDate(): Promise<boolean> {
+  for (let tries = 0; tries < 5; tries++) {
+    while (building || installing) await new Promise((r) => setTimeout(r, 50));
+    if (lastBuild?.success && !pdfStale) return true;
+    const result = await compile();
+    if (result && !result.success) return false;
+  }
+  return Boolean(lastBuild?.success) && !pdfStale;
 }
 
 /** Holds back new builds, waits for a running one to finish, then does something to the packages. */
@@ -794,13 +851,20 @@ async function showInSource(page: number, x: number, y: number) {
 // ── PDFs ──────────────────────────────────────────────────────────────────────────────────
 
 async function viewProjectPdf(path: string) {
+  const before = viewing;
   try {
+    const bytes = await invoke<ArrayBuffer>("project_file_bytes", { path });
+    // Read first: a file that isn't a PDF must not take the place of the one on show.
+    if (!(await PdfView.pageCount(bytes.slice(0)).catch(() => 0))) throw `${path} can't be shown: it isn't a readable PDF.`;
     viewing = path;
-    await pdf.show(await invoke<ArrayBuffer>("project_file_bytes", { path }));
+    await pdf.show(bytes);
     $("viewing-name").textContent = path;
     $("viewing-bar").classList.remove("hidden");
     renderFiles();
-  } catch (e) { showError(e); }
+  } catch (e) {
+    if (viewing === path) viewing = before;
+    showError(e);
+  }
 }
 
 async function backToDocument() {
@@ -813,8 +877,10 @@ async function backToDocument() {
 async function exportPdf() {
   if (!project) return;
   if (!(await flush())) return status("Not exported: your latest edits aren't saved", "bad");
-  if (!lastBuild?.success || dirty) await compile();
-  if (!lastBuild?.success) return status("Export needs a successful build", "bad");
+  const session = sessionId;
+  const ready = await bringPdfUpToDate();
+  if (session !== sessionId) return;
+  if (!ready) return status("Export needs a successful build", "bad");
   try {
     const dest = await invoke<string>("export_pdf");
     status(`Exported ${dest.split(/[\\/]/).pop()}`, "ok");
@@ -853,7 +919,10 @@ function wire() {
   $("btn-stop").onclick = () => { buildAgain = false; invoke("cancel_build"); };
   const auto = $<HTMLInputElement>("chk-auto");
   auto.checked = prefs.auto;
-  auto.onchange = () => { prefs.auto = auto.checked; };
+  auto.onchange = () => {
+    prefs.auto = auto.checked;
+    if (prefs.auto && pdfStale) rebuild();
+  };
   const engine = $<HTMLSelectElement>("sel-engine");
   engine.onfocus = () => fillEngines();
   engine.onchange = async () => {
@@ -948,13 +1017,25 @@ function wire() {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     const k = e.key.toLowerCase();
     const actions: Record<string, () => void> = {
-      s: () => flush(), j: () => showInPdf(editor.cursorLine), ",": () => showSettings(), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
+      s: () => saveNow(), j: () => showInPdf(editor.cursorLine), ",": () => showSettings(), o: () => chooseAndOpen(), n: () => newProject(), e: () => exportPdf(),
       "=": () => pdf.zoomBy(1.2), "+": () => pdf.zoomBy(1.2), "-": () => pdf.zoomBy(1 / 1.2), "0": () => pdf.fit(),
     };
     if (e.shiftKey && k === "o") { e.preventDefault(); chooseTexFile(); return; }
     if (e.shiftKey && k === "s") { e.preventDefault(); packagePanel.toggle(false); symbolPanel.toggle(); return; }
     if (e.shiftKey && k === "p") { e.preventDefault(); packagePanel.toggle(); return; }
     if (actions[k] && !e.shiftKey) { e.preventDefault(); actions[k](); }
+  });
+
+  // The web view's own keys and menu would reload the window (losing edits that aren't saved),
+  // print it or search it. Keys given to a command in Settings never get here.
+  document.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase(), ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
+    if (ctrl && k === "f" && !e.shiftKey && !e.defaultPrevented && current) editor.openSearch();
+    if (["f3", "f5", "f7"].includes(k) || (ctrl && ["r", "p", "f", "g", "u"].includes(k))) e.preventDefault();
+  });
+  document.addEventListener("contextmenu", (e) => {
+    const target = e.target as HTMLElement;
+    if (!target.closest(".cm-editor, input, textarea") && !window.getSelection()?.toString()) e.preventDefault();
   });
 
   // The divider between source and PDF.
@@ -979,8 +1060,8 @@ function wire() {
     const quit = await ask(`Your latest edits to ${current} aren't saved. Quit without them?`, { title: "Bivio", kind: "warning", okLabel: "Quit without saving", cancelLabel: "Keep Bivio open" });
     if (!quit) e.preventDefault();
   });
-  window.addEventListener("focus", () => { refreshFiles(); watch(); });
-  setInterval(watch, WATCH_INTERVAL);
+  window.addEventListener("focus", () => { refreshFiles(); watch(); watchProject(); });
+  setInterval(() => { watch(); watchProject(); }, WATCH_INTERVAL);
 }
 
 /** BIVIO_SELFTEST: checks the window end to end (used by CI on Windows), writes a report, quits. */
@@ -1166,6 +1247,8 @@ function wireAgent() {
     editorText: () => editor.text,
     selection: () => { const m = editor.view.state.selection.main; return { start: m.from, length: m.to - m.from }; },
     replaceInEditor: (changes) => editor.view.dispatch({ changes }),
+    insertSymbol: (s, format, from, to) => editor.insertSymbol(s, format, { from, to }),
+    filesChanged,
     flush,
     saveProblem: () => saveProblem,
     open: async (path, create) => {

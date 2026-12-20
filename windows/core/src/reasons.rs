@@ -51,6 +51,9 @@ pub fn for_build(success: bool, cancelled: bool, failure: Option<Failure>, log: 
             if log.contains("MiKTeX can't run inside Bivio's build sandbox") {
                 return Some(r("MiKTeX can't run in Bivio's sandbox yet", "Choose XeLaTeX (built-in) or TeX Live, or let MiKTeX run without the sandbox (less safe)."));
             }
+            if log.contains("The main document can't be read") {
+                return Some(r("The main document can't be read", "Another program may have it open, or moved it. Close it there, or right-click a .tex file and choose Set as Main Document."));
+            }
             if log.contains("needs TeX Live") {
                 return Some(r("TeX Live isn't installed", INSTALL_TEXLIVE));
             }

@@ -23,12 +23,12 @@ anyway**. It installs for the current user only, with no administrator rights.
 
 ### Ported from the macOS app
 
-- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment; others have no keys until you give them some in Settings). Edits save 0.4 s after you stop typing; with Auto on, each save compiles. Saving keeps a file's own line endings (CRLF or LF) and the version it replaces (in `.bivio/backups`). Edits made by other programs are picked up; if one changes the file while you have unsaved edits, nothing is overwritten and a bar offers **Keep both** or **Use the disk version**.
+- **Editing:** LaTeX highlighting, completion of commands, environments and `\ref` labels, search (Ctrl+F), the system spell checker, an Insert menu, an outline, and the macOS formatting commands (Ctrl+B bold, Ctrl+I italic, Ctrl+/ toggle comment; others have no keys until you give them some in Settings). Edits save 0.4 s after you stop typing; with Auto on, each save compiles, Ctrl+S included. Saving keeps a file's own line endings (CRLF or LF) and the version it replaces (in `.bivio/backups`). Edits made by other programs are picked up, in the open file and in the project's others (a figure, a chapter, the bibliography), and compile too with Auto on; if one changes the open file while you have unsaved edits, nothing is overwritten and a bar offers **Keep both** or **Use the disk version**.
 - **Compiling:** with the bundled Tectonic (XeLaTeX, offline from a package cache that ships with the app), or with TeX Live or MiKTeX. It has the same time limit and Stop as the Mac app, a fresh folder for each build, and the last good PDF stays on screen when a build fails.
 - **The failure strip:** every rule of `BuildReasons.swift`, with a link to the line.
 - **SyncTeX:** Ctrl+click a line (or Ctrl+J) to see it in the PDF; double-click the PDF to go to the source. The parser is in safe Rust; see below.
 - **Files:** a sidebar with the main-document star; New File and New Folder; Rename, Duplicate, Delete (to the Recycle Bin); drag to move. Projects keep `.bivio/project.json`, so a project opens the same on both systems.
-- **Symbols:** search the catalog or draw a symbol. Detexify's recognizer, ported from `SymbolLibrary.swift`, runs on the same catalog and handwriting data. Insert it, and add its package to the preamble.
+- **Symbols:** search the catalog or draw a symbol. Detexify's recognizer, ported from `SymbolLibrary.swift`, runs on the same catalog and handwriting data. Insert it (in $…$ when the cursor isn't in math already), and add its package to the preamble.
 - **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), filter by what is installed, read what a package does, install or uninstall it, and add it to the preamble. When a document needs packages or fonts that aren't installed, the bar above the PDF lists them all, with one **Install** button; see below.
 - **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview; keyboard shortcuts for compiling and the formatting commands, with the macOS app's checks for keys already in use.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
@@ -37,6 +37,9 @@ anyway**. It installs for the current user only, with no administrator rights.
 ### Not ported yet
 
 - Typeset previews of the maths in package descriptions (`PackageDescription.swift`).
+- Viewing pictures from Files in the preview pane (PDFs do open there; pictures are shown in Explorer).
+- Tab completion of commands from the document's own `\newcommand`s and repeated commands (`Snippets.swift`); the built-in command list is there.
+- LaTeX-aware spell checking (`Spelling.swift`): the web view's checker can also mark command names.
 - Code signing.
 
 ## The build sandbox on Windows

@@ -5,7 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { search as searchSymbols, imports, catalogSymbol, symbolCount } from "./symbols";
-import { COMMAND_IDS } from "./latex";
+import { COMMAND_IDS, type SymbolFormat } from "./latex";
 import { makeBinding, type Binding } from "./shortcuts";
 import type { SettingsPane } from "./settings";
 
@@ -29,6 +29,10 @@ export interface AgentContext {
   editorText(): string;
   selection(): { start: number; length: number };
   replaceInEditor(changes: { from: number; to: number; insert: string }[]): void;
+  /** Puts a symbol in place of [from, to); returns the text it became there. */
+  insertSymbol(s: { command: string; math: boolean; text: boolean }, format: SymbolFormat, from: number, to: number): string;
+  /** A file that isn't open in the editor was changed on disk: the PDF is out of date. */
+  filesChanged(): void;
   flush(): Promise<boolean>;
   /** Why the last flush returned false. */
   saveProblem(): "conflict" | "failed" | null;
@@ -85,7 +89,7 @@ export function startAgent(ctx: AgentContext) {
         answer = e instanceof AgentError ? { error: { code: e.code, message: e.message } } : { error: { code: "APP_ERROR", message: String(e instanceof Error ? e.message : e) } };
       }
       await invoke("agent_reply", { token, answer });
-    });
+    }).catch(() => {}); // one answer that can't be sent must not stop the requests after it
   });
 }
 
@@ -222,7 +226,10 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       for (const e of [...sorted].reverse()) next = next.slice(0, e.from) + e.insert + next.slice(e.to);
       if (new TextEncoder().encode(next).length > MAX_SOURCE_BYTES) fail("TOO_LARGE", "The result would be larger than 2 MB.");
       if (source === "editor") ctx.replaceInEditor(sorted);
-      else await call("write_file", { path, text: next, base: text });
+      else {
+        await call("write_file", { path, text: next, base: text });
+        ctx.filesChanged();
+      }
       return { path, sha256: await sha(next), source, dirty: source === "editor" ? ctx.dirty() : false };
     }
     case "save_file": {
@@ -236,6 +243,7 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       if (new TextEncoder().encode(text).length > MAX_SOURCE_BYTES) fail("TOO_LARGE", "The text is larger than 2 MB.");
       await call("create_entry", { path, folder: false });
       if (text) await call("write_file", { path, text });
+      ctx.filesChanged();
       await ctx.refresh();
       return { path };
     }
@@ -328,10 +336,8 @@ async function run(ctx: AgentContext, method: string, params: Record<string, unk
       const i = [...Array(symbolCount()).keys()].find((k) => catalogSymbol(k).id === params.symbol_id);
       if (i === undefined) fail("NOT_FOUND", "No symbol has that id.");
       const s = catalogSymbol(i!);
-      const format = String(params.format ?? "automatic");
-      const wrap = format === "inline_math" || (format === "automatic" && s.math && !s.text);
-      ctx.replaceInEditor([{ from, to, insert: wrap ? `$${s.command}$` : s.command }]);
-      return { path, inserted: wrap ? `$${s.command}$` : s.command, imports: imports(s), sha256: await sha(ctx.editorText()) };
+      const inserted = ctx.insertSymbol(s, (params.format ?? "automatic") as SymbolFormat, from, to);
+      return { path, inserted, imports: imports(s), sha256: await sha(ctx.editorText()) };
     }
     case "search_packages": {
       const limit = Math.min(Math.max(Number(params.limit ?? 20), 1), 100);

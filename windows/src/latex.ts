@@ -149,3 +149,37 @@ export function formatCommand(id: string, text: string, from: number, to: number
   const inner = to > from ? text.slice(from, to) : placeholder;
   return { from, to, insert: before + inner + after, select: { anchor: from + before.length, head: from + before.length + inner.length } };
 }
+
+const MATH_ENVIRONMENTS = new Set(["math", "displaymath", "equation", "align", "alignat", "gather", "multline", "eqnarray", "flalign"]);
+
+/** Whether text placed after `before` is in math (AppSymbols.swift, symbolMathContext): the usual
+ *  delimiters and environments, not custom macros. */
+export function inMath(before: string): boolean {
+  let dollar = 0, bracket = false, environments = 0;
+  for (const m of before.matchAll(/%.*|\\(begin|end)\{([^}]*)\}|\\[A-Za-z]+|\\[^A-Za-z]|\$\$?/g)) {
+    const t = m[0];
+    if (m[1]) {
+      if (MATH_ENVIRONMENTS.has(m[2].replace(/\*$/, ""))) environments = Math.max(0, environments + (m[1] === "begin" ? 1 : -1));
+    } else if (t === "\\(" || t === "\\[") bracket = true;
+    else if (t === "\\)" || t === "\\]") bracket = false;
+    // $$ in $a$$b$ ends one formula and starts the next.
+    else if (t[0] === "$" && !(dollar === 1 && t === "$$")) dollar = dollar === t.length ? 0 : t.length;
+  }
+  return dollar !== 0 || bracket || environments > 0;
+}
+
+export type SymbolFormat = "automatic" | "command_only" | "inline_math";
+
+/** A symbol's command as it goes between `before` and `after`: math symbols get $…$ outside math
+ *  and text symbols \mbox{…} inside it, unless the format says otherwise. */
+export function symbolText(s: { command: string; math: boolean; text: boolean }, format: SymbolFormat, before: string, after: string): string {
+  let out = s.command;
+  if (format === "inline_math") out = s.math ? `$${s.command}$` : `$\\mbox{${s.command}}$`;
+  else if (format === "automatic" && s.math !== s.text) {
+    const math = inMath(before);
+    if (s.math && !math) out = `$${s.command}$`;
+    else if (s.text && math) out = `\\mbox{${s.command}}`;
+  }
+  // \alpha before a letter would become another command.
+  return /[A-Za-z]$/.test(out) && /^[A-Za-z]/.test(after) ? out + " " : out;
+}

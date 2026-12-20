@@ -378,7 +378,12 @@ impl Compiler {
         let mirror = req.output.parent().unwrap_or(req.output).join("source");
         let main_path: PathBuf = if jailed {
             sync_mirror(req.project, &mirror)?;
-            mirror.join(req.main.strip_prefix(req.project).unwrap_or(req.main))
+            let copy = mirror.join(req.main.strip_prefix(req.project).unwrap_or(req.main));
+            if !copy.is_file() {
+                let log = format!("The main document can't be read: {}\n", req.main.display());
+                return Ok(BuildResult::finish(false, None, log, start, false, Some(Failure::Launch)));
+            }
+            copy
         } else {
             req.main.to_path_buf()
         };
@@ -709,18 +714,25 @@ fn tectonic_config_folder() -> Option<PathBuf> {
 
 /// Brings `to` up to date with the project at `from`: copies new and changed files (by size and
 /// time), removes what the project no longer has. Skips links (they could lead anywhere), project
-/// data and version-control folders, and files over 512 MB.
+/// data and version-control folders, files over 512 MB, and files that can't be read just now
+/// (another program has them locked, or removed them meanwhile): if the document needs one, TeX
+/// says which, and one it doesn't need must not stop the build.
 pub fn sync_mirror(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::collections::HashSet;
     const MAX_FILE: u64 = 512 * 1024 * 1024;
     const MAX_FILES: usize = 20_000;
     fn walk(root: &Path, dir: &Path, to: &Path, keep: &mut HashSet<PathBuf>) -> std::io::Result<()> {
-        for entry in fs::read_dir(dir)?.flatten() {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == root => return Err(e),
+            Err(_) => return Ok(()),
+        };
+        for entry in entries.flatten() {
             if keep.len() >= MAX_FILES {
                 return Ok(());
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            let ft = entry.file_type()?;
+            let Ok(ft) = entry.file_type() else { continue };
             if ft.is_symlink() || crate::project::HIDDEN_FOLDERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
                 continue;
             }
@@ -731,27 +743,53 @@ pub fn sync_mirror(from: &Path, to: &Path) -> std::io::Result<()> {
                 keep.insert(rel);
                 walk(root, &entry.path(), to, keep)?;
             } else if ft.is_file() {
-                let meta = entry.metadata()?;
+                let Ok(meta) = entry.metadata() else { continue };
                 if meta.len() > MAX_FILE {
                     continue;
                 }
-                keep.insert(rel);
                 let same = fs::metadata(&dest).map(|d| d.len() == meta.len() && d.modified().ok() == meta.modified().ok()).unwrap_or(false);
                 if !same {
-                    fs::copy(entry.path(), &dest)?;
+                    // A copy of a read-only file is read-only too, and couldn't be replaced.
+                    make_writable(&dest);
+                    if let Err(e) = fs::copy(entry.path(), &dest) {
+                        if readable(&entry.path()) {
+                            return Err(e);
+                        }
+                        continue; // not kept: an old copy must not stand in for it
+                    }
+                    make_writable(&dest);
                     if let Ok(t) = meta.modified() {
                         let _ = File::options().write(true).open(&dest).and_then(|f| f.set_modified(t));
                     }
                 }
+                keep.insert(rel);
             }
         }
         Ok(())
+    }
+    fn readable(path: &Path) -> bool {
+        use std::io::Read;
+        File::open(path).and_then(|mut f| f.read(&mut [0; 1])).is_ok()
+    }
+    fn make_writable(path: &Path) {
+        let Ok(mut permissions) = fs::metadata(path).map(|m| m.permissions()) else { return };
+        if permissions.readonly() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(permissions.mode() | 0o200);
+            }
+            #[cfg(not(unix))]
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(path, permissions);
+        }
     }
     fn prune(root: &Path, dir: &Path, keep: &HashSet<PathBuf>) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
             if !keep.contains(&rel) {
+                make_writable(&entry.path());
                 let _ = if is_dir { fs::remove_dir_all(entry.path()) } else { fs::remove_file(entry.path()) };
             } else if is_dir {
                 prune(root, &entry.path(), keep);

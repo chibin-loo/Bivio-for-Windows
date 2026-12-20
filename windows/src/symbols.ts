@@ -2,6 +2,7 @@
 // Recognition runs in the app (Detexify's method, Vendor/Symbols); nothing is uploaded.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { SymbolFormat } from "./latex";
 import catalogData from "../../Vendor/Symbols/catalog.json";
 import spriteUrl from "../../Vendor/Symbols/previews.png?url";
 
@@ -34,7 +35,7 @@ export function search(query: string, limit = 200): number[] {
 }
 
 export interface SymbolHooks {
-  insert: (text: string) => void;
+  insert: (s: CatalogSymbol, format: SymbolFormat) => void;
   addImports: (lines: string[]) => Promise<void>;
 }
 
@@ -151,7 +152,7 @@ export class SymbolPanel {
       label.textContent = s.command;
       tile.append(glyph, label);
       tile.onclick = () => { this.selected = i; this.renderDetail(); this.mark(); };
-      tile.ondblclick = () => this.insertSelected("auto");
+      tile.ondblclick = () => this.insertSelected("automatic");
       tile.dataset.index = String(i);
       return tile;
     }));
@@ -163,11 +164,9 @@ export class SymbolPanel {
     this.root.querySelectorAll<HTMLElement>(".sym-tile").forEach((t) => t.classList.toggle("selected", Number(t.dataset.index) === this.selected));
   }
 
-  private insertSelected(mode: "auto" | "command" | "math") {
+  private insertSelected(format: SymbolFormat) {
     const s = symbols[this.selected];
-    if (!s) return;
-    const wrap = mode === "math" || (mode === "auto" && s.math && !s.text);
-    this.hooks.insert(wrap ? `$${s.command}$` : s.command);
+    if (s) this.hooks.insert(s, format);
   }
 
   private renderDetail() {
@@ -194,8 +193,8 @@ export class SymbolPanel {
       actions.append(b);
       return b;
     };
-    button("Insert", () => this.insertSelected("auto")).classList.add("primary");
-    if (s.math) button("Insert as $…$", () => this.insertSelected("math"));
+    button("Insert", () => this.insertSelected("automatic")).classList.add("primary");
+    if (s.math) button("Insert as $…$", () => this.insertSelected("inline_math"));
     button("Copy", () => navigator.clipboard?.writeText(s.command));
     if (lines.length) button("Add to preamble", () => this.hooks.addImports(lines));
     d.append(cmd, info, actions);

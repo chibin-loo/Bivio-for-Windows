@@ -135,11 +135,22 @@ async fn listen(app: AppHandle) -> std::io::Result<()> {
     let name = address();
     let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
     loop {
-        server.connect().await?;
-        let client = server;
-        server = ServerOptions::new().reject_remote_clients(true).create(&name)?;
-        let app = app.clone();
-        tauri::async_runtime::spawn(serve(app, client));
+        // A client that went away again before it was let in is an error here; it must not end the
+        // bridge for everyone after it.
+        let connected = server.connect().await.is_ok();
+        let next = loop {
+            match ServerOptions::new().reject_remote_clients(true).create(&name) {
+                Ok(next) => break next,
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        };
+        let client = std::mem::replace(&mut server, next);
+        if connected {
+            tauri::async_runtime::spawn(serve(app.clone(), client));
+        } else {
+            drop(client);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
