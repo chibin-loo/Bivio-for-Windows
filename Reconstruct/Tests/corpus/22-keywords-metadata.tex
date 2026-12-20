@@ -1,0 +1,22 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{article}
+\usepackage{amsmath,booktabs}
+\usepackage[hidelinks,pdfkeywords={Packages: amsmath, booktabs, hyperref}]{hyperref}
+\begin{document}
+\section{Packages named in the keywords}
+This document lists its packages in the PDF keywords instead of a key of their own. The
+rebuilt source should load amsmath and booktabs because the keywords say so, and the table and
+equation below need them anyway.
+\begin{equation}
+  \lVert x \rVert_2 = \Big( \sum_i x_i^2 \Big)^{1/2}
+\end{equation}
+\begin{center}
+\begin{tabular}{cc}
+\toprule
+$x$ & $x^2$ \\
+\midrule
+1 & 1 \\ 2 & 4 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{document}

@@ -1,0 +1,50 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{booktabs, amsmath}
+\usepackage{booktabs,amsmath}
+\begin{document}
+\section{Tables}
+Table~\ref{tab:results} uses booktabs rules and right-aligned numbers.
+\begin{table}[h]
+\centering
+\caption{Results of the three methods.}\label{tab:results}
+\begin{tabular}{lrrr}
+\toprule
+Method & Time (s) & Error & Steps \\
+\midrule
+Euler & 0.12 & 3.1e-2 & 100 \\
+Heun & 0.25 & 4.0e-4 & 100 \\
+Runge--Kutta & 0.48 & 2.2e-8 & 100 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A table with a grid of rules:
+\begin{center}
+\begin{tabular}{|l|c|r|}
+\hline
+Left & Centre & Right \\
+\hline
+a & b & c \\
+apple & banana & cherry \\
+\hline
+\end{tabular}
+\end{center}
+
+A header that spans columns, with a partial rule under it, and formulas in cells:
+\begin{table}[h]
+\centering
+\caption{Errors by order.}
+\begin{tabular}{ccc}
+\toprule
+ & \multicolumn{2}{c}{Error} \\
+\cmidrule{2-3}
+$n$ & $|e_n|$ & $|e_n|/|e_{n-1}|$ \\
+\midrule
+1 & 0.5 & --- \\
+2 & 0.25 & 0.5 \\
+3 & 0.125 & 0.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\end{document}

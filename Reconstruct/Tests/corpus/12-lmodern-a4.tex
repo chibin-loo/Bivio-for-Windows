@@ -1,0 +1,16 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass[12pt,a4paper]{article}
+\usepackage{corpusmeta}\RecordPackages{[T1]fontenc, lmodern, [margin=2.5cm]geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\begin{document}
+\section{Latin Modern on A4}
+This page is A4 with margins of two and a half centimetres and text at twelve points in Latin
+Modern, the OpenType-era successor of Computer Modern, through the T1 encoding. Accented letters
+such as \'e, \`a, \"o and \c{c} are single glyphs in this encoding rather than letters with
+accents placed over them.
+
+A second paragraph shows indentation and the larger leading of twelve-point text. The text block
+is wider than the default because the margins are narrower.
+\end{document}

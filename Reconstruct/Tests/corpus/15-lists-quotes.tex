@@ -1,0 +1,29 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{}
+\begin{document}
+\section{Lists and quotations}
+Three levels of nesting:
+\begin{itemize}
+  \item First level, first item.
+  \begin{itemize}
+    \item Second level.
+    \begin{itemize}
+      \item Third level, with enough text to wrap onto a second line so that the hanging indent of
+            the item can be seen and measured.
+    \end{itemize}
+  \end{itemize}
+  \item First level, second item.
+\end{itemize}
+A numbered list with its own labels:
+\begin{enumerate}
+  \item[(i)] The first condition.
+  \item[(ii)] The second condition.
+\end{enumerate}
+A quotation, indented on both sides:
+\begin{quote}
+The best way to predict the future is to invent it. This sentence is long enough to need a second
+line in the quotation, which shows its right margin.
+\end{quote}
+And the text continues after it.
+\end{document}

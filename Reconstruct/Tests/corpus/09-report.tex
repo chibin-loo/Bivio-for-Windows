@@ -1,0 +1,24 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{report}
+\usepackage{corpusmeta}\RecordPackages{amsmath}
+\usepackage{amsmath}
+\begin{document}
+\tableofcontents
+\chapter{Getting Started}
+This report has chapters. Each chapter starts on a new page with a large heading, and sections
+inside it are numbered with the chapter number first.
+\section{The first section}
+Some text in the first section. Reports are used for longer documents such as theses and
+technical manuals, where the extra level of structure helps.
+\section{The second section}
+More text, with a formula: $y = mx + b$.
+\chapter{Going Further}
+The second chapter continues.
+\section{Details}
+Details are given here, with an equation:
+\begin{equation}
+  \sum_{i=1}^{n} i^2 = \frac{n(n+1)(2n+1)}{6}.
+\end{equation}
+\section{Summary}
+That is all for this chapter.
+\end{document}

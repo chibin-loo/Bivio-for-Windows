@@ -1,0 +1,64 @@
+% pdf2tex-test: engines=pdflatex,xelatex,tectonic
+\documentclass[11pt]{article}
+\usepackage{corpusmeta}\RecordPackages{amsmath, hyperref}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\title{A Study of Ordinary Things}
+\author{Example Author}
+\date{March 3, 2024}
+\begin{document}
+\maketitle
+\begin{abstract}
+We look at ordinary things with some care. The point of this note is to try a reconstruction of
+\LaTeX{} sources from their output, so it has the kinds of text that papers usually have: emphasis,
+footnotes, lists, a few formulas and sections that refer to each other.
+\end{abstract}
+
+\section{Introduction}\label{sec:intro}
+Ordinary things deserve attention. A cup, a chair and a window are all things we use without
+thinking, and yet each of them was designed by somebody who had to make \emph{choices}. Some of
+these choices are \textbf{structural}, some are aesthetic, and some are simply accidents of
+history.\footnote{The history of the chair is longer than one might expect.} In this note we
+write about such choices in plain words, with the occasional formula such as $a^2+b^2=c^2$.
+
+We use the word \textsc{design} loosely. A design can be a drawing, a habit or a rule of thumb;
+it can be written in \texttt{code} or passed on by example. When we quote somebody we use
+``double quotes'', and for ranges we write pages 10--12 or years 1990--2000. A pause in a
+sentence---like this one---uses an em dash. Words from other languages keep their accents: caf\'e,
+na\"ive, se\~nor and stra\ss e.
+
+\subsection{What we mean by ordinary}
+There are three properties that make a thing ordinary:
+\begin{itemize}
+  \item it is used every day by many people;
+  \item it is cheap enough that nobody worries about breaking it;
+  \item it has a shape that most people recognise at once, even when
+        they see it for the first time in a strange place.
+\end{itemize}
+The same properties, in a different order, describe most tools:
+\begin{enumerate}
+  \item A tool must be used.
+  \item A tool must be affordable.
+  \begin{enumerate}
+    \item Affordable in money.
+    \item Affordable in time.
+  \end{enumerate}
+  \item A tool must be recognisable.
+\end{enumerate}
+
+\section{A small model}\label{sec:model}
+Suppose a thing is used $n$ times a day for $d$ days. Its total use is $u = nd$, and if each use
+wears it by a fraction $w$, it lasts about $1/w$ uses. We expect the thing to survive for
+\begin{equation}
+  T = \frac{1}{n w}
+\end{equation}
+days. Section~\ref{sec:intro} explained why such numbers matter; the next section says what we
+conclude.
+
+\paragraph{Remark.} The model ignores repairs. Repairs change $w$ over time, which would make the
+formula a differential equation rather than a ratio.
+
+\section{Conclusion}
+Ordinary things are designed things. Looking at them closely is a good way to learn how design
+works, and it costs nothing. More information is at \url{https://example.com/ordinary}.
+\end{document}

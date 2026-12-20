@@ -1,0 +1,13 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{}
+\begin{document}
+\section{Citations}
+The first author wrote a book on \TeX{} \cite{knuth}. The second author described documents
+\cite{lamport}, and later work refined the details \cite{mittelbach,knuth}.
+\begin{thebibliography}{9}
+\bibitem{knuth} First author. \emph{The \TeX book}. Addison-Wesley, 1984.
+\bibitem{lamport} Second author. \emph{\LaTeX: A Document Preparation System}. Addison-Wesley, 1994.
+\bibitem{mittelbach} Third author. \emph{The \LaTeX\ Companion}. Addison-Wesley, 2004.
+\end{thebibliography}
+\end{document}

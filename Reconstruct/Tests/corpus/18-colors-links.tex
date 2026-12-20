@@ -1,0 +1,11 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{xcolor, [colorlinks]hyperref}
+\usepackage{xcolor}
+\usepackage[colorlinks]{hyperref}
+\begin{document}
+\section{Colour and links}\label{sec:colour}
+Text can be \textcolor{red}{red}, \textcolor{blue}{blue} or \textcolor[RGB]{0,128,0}{a custom
+green}. Links are coloured too: \href{https://www.ctan.org}{CTAN} and \url{https://tug.org}, and
+internal references such as Section~\ref{sec:colour} point back to this section.
+\end{document}

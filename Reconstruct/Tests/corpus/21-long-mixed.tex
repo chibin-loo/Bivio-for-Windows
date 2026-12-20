@@ -1,0 +1,49 @@
+% pdf2tex-test: engines=pdflatex
+% pdf2tex-test: assets=photo.jpg
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{amsmath, graphicx, booktabs}
+\usepackage{amsmath,graphicx,booktabs}
+\title{A Longer Document}
+\author{Example Author}
+\date{}
+\begin{document}
+\maketitle
+\section{Background}
+\input{long-text-1}
+\begin{equation}
+  \phi(x) = \frac{1}{\sqrt{2\pi}} e^{-x^2/2}
+\end{equation}
+\input{long-text-2}
+\section{Data}
+\input{long-text-1}
+\begin{table}[t]
+\centering
+\caption{Measurements.}
+\begin{tabular}{lcc}
+\toprule
+Sample & Mass (g) & Length (cm) \\
+\midrule
+A & 12.1 & 3.4 \\
+B & 15.0 & 4.1 \\
+C & 9.8 & 2.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\input{long-text-2}
+\section{Pictures}
+\begin{figure}[b]
+\centering
+\includegraphics[width=0.5\linewidth]{photo.jpg}
+\caption{A photograph.}
+\end{figure}
+\input{long-text-1}
+\input{long-text-2}
+\section{Discussion}
+\input{long-text-1}
+\begin{align}
+  a &= b + c, \\
+  d &= e - f.
+\end{align}
+\input{long-text-2}
+\input{long-text-1}
+\end{document}

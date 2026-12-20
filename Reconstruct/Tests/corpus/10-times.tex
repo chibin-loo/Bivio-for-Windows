@@ -1,0 +1,12 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{mathptmx}
+\usepackage{mathptmx}
+\begin{document}
+\section{Times Roman}
+This document is set in Times with matching mathematics from the \textsf{mathptmx} package. Times
+is narrower than Computer Modern, so more words fit on a line, and the page looks darker. It is
+the default typeface of many journals. \textbf{Bold Times} and \textit{italic Times} are both
+available, and formulas such as $f(x) = \sum_{n=0}^\infty a_n x^n$ use Times italic letters.
+\[ \int_0^\pi \sin x \, dx = 2 \]
+\end{document}

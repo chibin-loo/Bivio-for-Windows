@@ -1,0 +1,15 @@
+% pdf2tex-test: engines=xelatex,tectonic
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{fontspec, unicode-math}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setmainfont{texgyrepagella}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+  ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\setmathfont{texgyrepagella-math.otf}
+\begin{document}
+\section{OpenType fonts}
+With XeLaTeX and fontspec any installed OpenType font can be used. This text is in TeX Gyre
+Pagella, and the mathematics uses its companion math font through unicode-math: $\alpha^2 +
+\beta^2 = \gamma^2$ and $\mathbb{R}^n$. Unicode input works directly: café, Ελληνικά, naïve.
+\[ \sum_{k=1}^{n} \frac{1}{k^2} < \frac{\pi^2}{6} \]
+\end{document}

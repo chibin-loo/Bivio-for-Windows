@@ -1,0 +1,44 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass[twocolumn]{article}
+\usepackage{corpusmeta}\RecordPackages{amsmath}
+\usepackage{amsmath}
+\title{Two Columns}
+\author{Example Author}
+\date{}
+\begin{document}
+\maketitle
+\section{Introduction}
+Papers in two columns are common in engineering and physics. Each column is narrow, so lines are
+short and paragraphs look tall. Reading order goes down the left column first and then down the
+right one, which a program that reads the PDF has to work out from the positions of the lines.
+The gutter between the columns is only ten points wide, about as wide as one character.
+
+The narrow measure makes hyphenation more frequent, and it makes displayed equations relatively
+wide. An equation such as
+\begin{equation}
+  \frac{\partial u}{\partial t} = \alpha \frac{\partial^2 u}{\partial x^2}
+\end{equation}
+fits comfortably, but longer ones may need to be broken over lines.
+\section{Method}
+We wrote enough text to fill both columns of this page. Each paragraph says something about how
+two-column documents are built: the class option, the width of the columns, the gap between
+them, and the way floats can span both columns or stay in one. None of this is hard, but all of
+it has to be measured when the source is rebuilt from the output.
+
+The left column fills first. When it is full, text continues at the top of the right column.
+Footnotes, if there are any, go to the bottom of the column in which they are called. Section
+headings stay in the column where they appear. Equations are centred in their column, and their
+numbers sit at the right edge of the column, not of the page.
+
+A second method is to set everything in one column with a smaller font and wider margins. That
+looks different but reads in the same order. Here we keep two columns to test the reading order.
+\section{Results}
+The results are simple to state. Text in two columns can be rebuilt if the gutter is found, the
+lines on each side are read separately, and full-width elements such as the title are read first.
+Equations keep their numbers and the text around them keeps its paragraphs. Short lines at the
+end of paragraphs mark where one paragraph ends and the next begins, and indented first lines
+mark the same thing from the other side. Both signals together are reliable.
+\section{Conclusion}
+Two columns are a solved problem for rebuilding as long as the gutter is clear. When figures
+span both columns the bands above and below them are read separately, each in column order.
+\end{document}

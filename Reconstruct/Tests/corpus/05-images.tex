@@ -1,0 +1,35 @@
+% pdf2tex-test: engines=pdflatex,xelatex
+% pdf2tex-test: assets=photo.jpg,diagram.png,logo.png
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{graphicx}
+\usepackage{graphicx}
+\begin{document}
+\section{Images}
+A photograph, kept as the JPEG it was:
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.6\linewidth]{photo.jpg}
+\caption{A photograph of a gradient.}
+\end{figure}
+
+A diagram drawn elsewhere and saved as PNG:
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.45\linewidth]{diagram.png}
+\caption{Shapes in a PNG file.}
+\end{figure}
+
+Two images side by side:
+\begin{figure}[h]
+\centering
+\begin{minipage}[b]{0.45\linewidth}\centering
+\includegraphics[width=\linewidth]{diagram.png}\\ (a) left
+\end{minipage}\hfill
+\begin{minipage}[b]{0.45\linewidth}\centering
+\includegraphics[width=\linewidth]{photo.jpg}\\ (b) right
+\end{minipage}
+\caption{Two panels.}
+\end{figure}
+A small logo with transparency sits at the end of this paragraph, scaled to the height of the text
+around it, \includegraphics[height=1.2em]{logo.png}.
+\end{document}

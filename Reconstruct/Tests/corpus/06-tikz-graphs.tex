@@ -1,0 +1,57 @@
+% pdf2tex-test: engines=pdflatex,xelatex
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{tikz}
+\usepackage{tikz}
+\begin{document}
+\section{Graphs drawn with TikZ}
+A directed graph with labelled edges:
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+  \node[draw, circle, minimum size=1cm] (a) at (0,0) {A};
+  \node[draw, circle, minimum size=1cm] (b) at (3,0) {B};
+  \node[draw, circle, minimum size=1cm] (c) at (1.5,2.5) {C};
+  \node[draw, circle, minimum size=1cm] (d) at (4.5,2.5) {D};
+  \draw[->] (a) -- (b);
+  \draw[->] (a) -- (c);
+  \draw[->] (c) -- (d);
+  \draw[->] (b) -- (d);
+  \draw[->] (b) to[bend left=30] (a);
+  \node at (1.5,-0.3) {1};
+  \node at (2.3,1.7) {3};
+\end{tikzpicture}
+\caption{A small directed graph.}
+\end{figure}
+
+A tree and a flow chart:
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+  \node[draw, rectangle, minimum width=2cm, minimum height=0.8cm] (s) at (0,0) {Start};
+  \node[draw, rectangle, rounded corners=3pt, minimum width=2cm, minimum height=0.8cm] (p) at (0,-1.5) {Process};
+  \node[draw, rectangle, minimum width=2cm, minimum height=0.8cm] (e) at (0,-3) {End};
+  \draw[->] (s) -- (p);
+  \draw[->] (p) -- (e);
+  \node[draw, circle] (r) at (5,0) {1};
+  \node[draw, circle] (l1) at (4,-1.5) {2};
+  \node[draw, circle] (l2) at (6,-1.5) {3};
+  \node[draw, circle] (l3) at (3.5,-3) {4};
+  \node[draw, circle] (l4) at (4.5,-3) {5};
+  \draw (r) -- (l1); \draw (r) -- (l2); \draw (l1) -- (l3); \draw (l1) -- (l4);
+\end{tikzpicture}
+\caption{A flow chart and a tree.}
+\end{figure}
+
+A plot of a curve with axes:
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+  \draw[->] (-0.2,0) -- (6.5,0) node[right] {$x$};
+  \draw[->] (0,-1.2) -- (0,1.4) node[above] {$y$};
+  \foreach \x in {1,2,3,4,5,6} \draw (\x,0.05) -- (\x,-0.05) node[below] {\x};
+  \draw[thick, blue] plot[smooth, domain=0:6.28, samples=60] (\x, {sin(\x r)});
+  \draw[dashed, red] (0,1) -- (6.28,1);
+\end{tikzpicture}
+\caption{The sine function.}
+\end{figure}
+\end{document}

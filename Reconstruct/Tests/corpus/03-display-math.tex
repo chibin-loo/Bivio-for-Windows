@@ -1,0 +1,42 @@
+% pdf2tex-test: engines=pdflatex,xelatex
+\documentclass{article}
+\usepackage{corpusmeta}\RecordPackages{amsmath, amssymb}
+\usepackage{amsmath,amssymb}
+\begin{document}
+\section{Displayed equations}
+A numbered equation:
+\begin{equation}
+  E = mc^2 .
+\end{equation}
+An unnumbered one:
+\[
+  \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}.
+\]
+Aligned equations, each with its number:
+\begin{align}
+  (a+b)^2 &= a^2 + 2ab + b^2, \\
+  (a-b)^2 &= a^2 - 2ab + b^2 .
+\end{align}
+A fraction inside a fraction, and a root with an index:
+\begin{equation}
+  x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}, \qquad y = \sqrt[3]{\frac{1}{1+z}} .
+\end{equation}
+A matrix and a determinant:
+\begin{equation}
+  A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}, \qquad
+  \det\begin{bmatrix} a & b \\ c & d \end{bmatrix} = ad - bc .
+\end{equation}
+A function defined by cases:
+\begin{equation}
+  |x| = \begin{cases} x & \text{if } x \ge 0, \\ -x & \text{otherwise}. \end{cases}
+\end{equation}
+Sums with limits, a binomial and delimiters that grow:
+\begin{equation}
+  \sum_{k=0}^{n} \binom{n}{k} x^k = (1+x)^n, \qquad
+  \left( \frac{a}{b} \right)^2 = \frac{a^2}{b^2}.
+\end{equation}
+Accents and alphabets:
+\begin{equation}
+  \hat{x} + \bar{y} + \tilde{z} + \vec{v} = \mathcal{F}(\mathbb{R}) \cap \mathfrak{g}.
+\end{equation}
+\end{document}

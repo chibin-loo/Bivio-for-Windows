@@ -1,0 +1,19 @@
+% pdf2tex-test: engines=pdflatex,xelatex
+\listfiles
+\documentclass[11pt]{article}
+\usepackage{corpusmeta}\RecordLoadedFiles
+\usepackage{amsmath,amssymb,graphicx,booktabs,xcolor}
+\usepackage{tikz}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+\section{Every loaded file in the metadata}
+This document records LaTeX's own list of loaded files in its PDF, including internal ones such as
+the class options file and packages loaded by other packages. The rebuilt source has to keep the
+packages a document loads by hand and leave the internal files out.
+\begin{center}
+\begin{tikzpicture}
+  \draw[fill=blue!20] (0,0) rectangle (2,1);
+  \draw[->, thick] (2.5,0.5) -- (4,0.5);
+\end{tikzpicture}
+\end{center}
+\end{document}

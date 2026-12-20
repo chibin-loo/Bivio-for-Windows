@@ -1,0 +1,13 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{corpusmeta}[2026/12/05 Records a document's packages in its PDF metadata]
+% \RecordPackages{amsmath, graphicx, ...} writes /Packages into the PDF Info dictionary.
+% \RecordLoadedFiles writes LaTeX's own list of loaded files (needs \listfiles before \documentclass).
+% Both work with pdfTeX, XeTeX (xdvipdfmx) and LuaTeX.
+\RequirePackage{iftex}
+\newcommand\corpus@write[1]{%
+  \ifPDFTeX \pdfinfo{/Packages (#1)}%
+  \else\ifLuaTeX \pdfextension info{/Packages (#1)}%
+  \else \special{pdf:docinfo << /Packages (#1) >>}\fi\fi}
+\newcommand\RecordPackages[1]{\AtBeginDocument{\corpus@write{#1}}}
+\newcommand\RecordLoadedFiles{\AtBeginDocument{\begingroup\edef\x{\endgroup\noexpand\corpus@write{\@filelist}}\x}}
+\endinput

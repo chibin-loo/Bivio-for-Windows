@@ -1,0 +1,11 @@
+% pdf2tex-test: engines=pdflatex
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\section{No metadata}
+This document says nothing about its packages in its metadata, so every package in the rebuilt
+source has to be inferred from what the page shows, like the equation below.
+\begin{equation}
+  \nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}
+\end{equation}
+\end{document}
