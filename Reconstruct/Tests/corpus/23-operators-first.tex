@@ -3,6 +3,8 @@
 % pdf2tex-test: source \int_0^1
 % pdf2tex-test: source \sum_{k=1}^{n}
 % pdf2tex-test: source \oint_C
+% pdf2tex-test: source dx=\frac{1}{3}
+% pdf2tex-test: source \frac{1}{2}+\frac{1}{3}=\frac{5}{6}
 % pdf2tex-test: source Aligned text follows the first integral directly
 % pdf2tex-test: source A second line of text stands right under this one
 \documentclass{article}
@@ -26,6 +28,10 @@ A second line of text stands right under this one, again from the left margin to
 The same for a sum with its limits above and below, followed by one around a closed curve.
 \[
   \oint_C f(z)\,dz = 0
+\]
+Fractions of nothing but digits, one of them first:
+\[
+  \frac{1}{2} + \frac{1}{3} = \frac{5}{6}
 \]
 In running text an integral such as $\int_a^b f(x)\,dx$ stays in its sentence, between its words.
 \end{document}

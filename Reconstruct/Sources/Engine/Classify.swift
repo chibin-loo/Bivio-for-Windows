@@ -42,6 +42,7 @@ extension Reconstructor {
             w.glyphs.count >= 2 && w.glyphs.allSatisfy { !layout.isMathGlyph($0) && ($0.text.first?.isLetter ?? false) && abs($0.y - l.baseline) < 0.5 }
         }.count
         if proseWords >= 4 { return false }
+        if isUprightNumerator(l) { return true }
         let hasNumber = equationNumber(l) != nil && l.words.count >= 2
         let mf = mathFraction(l)
         let big = l.glyphs.contains { layout.style($0).math == .bigSymbols }
@@ -50,6 +51,23 @@ extension Reconstructor {
         if hasNumber { return true }
         if indent > max(1.25 * m.parIndent, 2.2 * m.size) { return true }
         return false
+    }
+
+    /// A numerator of upright digits or words, with no math font to show it: the 1 of x = 1/3, which
+    /// comes before the rest of its display. It stands on a fraction bar, and TeX sets the bar on the
+    /// axis of the formula's line, a quarter of the size above that line's baseline.
+    func isUprightNumerator(_ l: TextLine) -> Bool {
+        guard l.glyphs.count <= 30, indentOf(l) > 2.2 * m.size else { return false }
+        let page = layout.pages[l.page]
+        return page.rules.contains { r in
+            guard r.horizontal, r.length < 0.9 * m.textWidth, l.box.minX >= r.box.minX - 1, l.box.maxX <= r.box.maxX + 1,
+                  l.box.minY > r.y, l.box.minY - r.y < 0.6 * l.size else { return false }
+            return page.lines.contains { o in
+                o !== l && o.column == l.column && abs(o.baseline + 0.25 * o.size - r.y) < 0.08 * o.size
+                    && o.box.minX < r.box.maxX + o.size && o.box.maxX > r.box.minX - o.size
+                    && o.glyphs.contains { layout.isMathGlyph($0) }
+            }
+        }
     }
 
     /// A code line without its line number (listings put numbers left of the code).

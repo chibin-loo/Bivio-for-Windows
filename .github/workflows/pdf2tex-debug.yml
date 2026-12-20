@@ -31,4 +31,8 @@ jobs:
           b/pdf2tex reconstruct $P -o o --engine xelatex
           echo "::notice title=source::$(cat o/main.tex | note)"
           echo "::notice title=inspect::$(b/pdf2tex inspect $P | head -c 30000 | note)"
-          for i in 1 2 3 4 5 6; do b/pdf2tex reconstruct $P -o o$i --engine xelatex >/dev/null; done; echo "::notice title=same each time::$(md5sum o*/main.tex | note)"
+          b/pdf2tex inspect $P | grep -n "rule" | note >/dev/null
+          mkdir a && cp Reconstruct/Tests/corpus/*.tex Reconstruct/Tests/corpus/*.sty Reconstruct/Tests/assets/* a/ && cd a
+          ../b/tectonic 05-images.tex >/dev/null 2>&1; cd ..; b/pdf2tex reconstruct a/05-images.pdf -o o5 --engine xelatex >/dev/null
+          echo "::notice title=05 source::$(cat o5/main.tex | note)"
+          for i in 1 2 3 4 5 6 7 8; do b/pdf2tex reconstruct a/05-images.pdf -o o5$i --engine xelatex >/dev/null; done; echo "::notice title=same each time::$(md5sum o5*/main.tex | note)"
