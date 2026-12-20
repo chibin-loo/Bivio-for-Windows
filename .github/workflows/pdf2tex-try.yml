@@ -3,7 +3,7 @@
 name: pdf2tex trial
 on:
   push:
-    branches: ["pdf-to-latex"]
+    branches: ["paused"]
     paths: ["Reconstruct/Sources/**", "Reconstruct/PDFium/**", "Reconstruct/miniz/**", ".github/workflows/pdf2tex-try.yml"]
 permissions:
   contents: read

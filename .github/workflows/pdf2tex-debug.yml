@@ -1,0 +1,34 @@
+name: pdf2tex debug
+on:
+  push:
+    branches: ["pdf-to-latex"]
+    paths: [".github/workflows/pdf2tex-debug.yml"]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - shell: bash
+        run: |
+          (apt-get update -qq && apt-get install -qq -y curl unzip) >/dev/null 2>&1
+          mkdir -p b/pdfium b/miniz
+          curl -fsSL https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-linux-x64.tgz | tar -xz -C b/pdfium
+          curl -fsSLo b/m.zip https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip && unzip -qo b/m.zip -d b/miniz
+          curl -fsSL https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz | tar -xz -C b
+          clang -O2 -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -c b/miniz/miniz.c -o b/miniz.o
+          F="-swift-version 5 -O -wmo -I Reconstruct/PDFium -I Reconstruct/miniz -Xcc -Ib/pdfium/include -Xcc -Ib/miniz -L b/pdfium/lib -Xlinker -rpath -Xlinker $PWD/b/pdfium/lib b/miniz.o"
+          X="Reconstruct/Sources/Core/*.swift Reconstruct/Sources/Engine/*.swift Reconstruct/Sources/Compare/*.swift"
+          # inspect, with each glyph of the lines that have formulas
+          sed 's#for l in p.lines {#for l in p.lines { for g in l.glyphs where layout.isMathGlyph(g) { print("    g", g.text.unicodeScalars.map { String($0.value, radix: 16) }, layout.styles[g.font].name, "y", g.y.fmt(), "box", g.box.minX.fmt(), g.box.minY.fmt(), g.box.maxX.fmt(), g.box.maxY.fmt(), "s", g.size) }#' Reconstruct/Sources/Tool/main.swift > b/main.swift
+          swiftc $F $X b/main.swift -o b/pdf2tex > out.txt 2>&1 || { echo "::error::$(grep error: out.txt | head)"; exit 1; }
+          note() { awk '{gsub(/%/,"%25"); printf "%s%%0A",$0}'; }
+          cd Reconstruct/Tests/corpus && ../../../b/tectonic 23-operators-first.tex > /dev/null 2>&1; cd ../../..
+          P=Reconstruct/Tests/corpus/23-operators-first.pdf
+          b/pdf2tex reconstruct $P -o o --engine xelatex
+          echo "::notice title=source::$(cat o/main.tex | note)"
+          echo "::notice title=inspect::$(b/pdf2tex inspect $P | head -c 30000 | note)"
+          for i in 1 2 3 4 5 6; do b/pdf2tex reconstruct $P -o o$i --engine xelatex >/dev/null; done; echo "::notice title=same each time::$(md5sum o*/main.tex | note)"

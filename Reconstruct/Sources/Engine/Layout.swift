@@ -475,9 +475,14 @@ final class DocumentLayout {
         /// TeX centres a big operator on the axis of its line, a quarter of the size above the
         /// baseline. That tells its line even where nothing else does: an integral that starts a
         /// display stands left of the rest, behind its limits, and reaches down to the text below.
+        func isOperator(_ g: Glyph) -> Bool {
+            let s = style(g)
+            // The font's own codes aren't Unicode yet here.
+            guard s.math == .bigSymbols, let c = TeXEncodings.decode(g.text, style: s).0.first else { return false }
+            return Symbols.bigOperators.contains(c)
+        }
         func attachOperators() {
-            for (i, c) in parts.enumerated() where attachedTo[i] == nil
-                && c.glyphs.allSatisfy({ g in g.text.first.map { Symbols.bigOperators.contains($0) } ?? false && style(g).math == .bigSymbols }) {
+            for (i, c) in parts.enumerated() where attachedTo[i] == nil && c.glyphs.allSatisfy({ isOperator($0) }) {
                 var best: (Int, Double)?
                 for (j, m) in parts.enumerated() where j != i && attachedTo[j] == nil && m.column == c.column && m.size > 0.9 * c.size {
                     let off = abs(c.box.midY - (m.y + 0.25 * m.size))
