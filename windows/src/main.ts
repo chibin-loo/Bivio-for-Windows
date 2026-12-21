@@ -10,6 +10,7 @@ import { PdfView } from "./pdf";
 import { outline, INSERTS } from "./latex";
 import { SymbolPanel } from "./symbols";
 import { startAgent } from "./agent";
+import { ChatPanel, DEFAULT_MODEL, MODELS, type ClaudePrefs } from "./chat";
 import { Updates } from "./updates";
 import { isPdf, PdfImport } from "./pdfimport";
 import { type CatalogEntry, type InstallResult, type MissingPackage, PackagePanel } from "./packages";
@@ -129,6 +130,18 @@ const updates = new Updates($<HTMLButtonElement>("btn-update"), {
     while (building || installing) await new Promise((r) => setTimeout(r, 50));
     return flush();
   },
+});
+
+let claudePrefs: ClaudePrefs = { model: DEFAULT_MODEL, consented: false };
+async function saveClaudePrefs(p: Partial<ClaudePrefs>) {
+  claudePrefs = { ...claudePrefs, ...p };
+  await invoke("save_app_settings", { patch: { claude: claudePrefs } });
+}
+const chat = new ChatPanel($("chat"), {
+  prefs: () => claudePrefs,
+  savePrefs: saveClaudePrefs,
+  openSettings: () => showSettings("claude"),
+  onToggle: (open) => document.body.classList.toggle("chat-open", open),
 });
 
 const pdfImport = new PdfImport($("import-bar"), {
@@ -943,6 +956,7 @@ function wire() {
   $("btn-export").onclick = exportPdf;
   $("btn-symbols").onclick = () => { packagePanel.toggle(false); symbolPanel.toggle(); };
   $("btn-packages").onclick = () => packagePanel.toggle();
+  $("btn-claude").onclick = () => chat.toggle();
   $("btn-settings").onclick = () => showSettings();
   pdf.onDoubleClick(showInSource);
   $("conflict-reload").onclick = useDiskVersion;
@@ -1201,7 +1215,13 @@ async function selfTest(out: string) {
 }
 
 async function showSettings(pane?: SettingsPane) {
-  openSettings(appearance, await invoke<EngineInfo[]>("engines"), (a) => setAppearance(a), pane, updates);
+  openSettings(appearance, await invoke<EngineInfo[]>("engines"), (a) => setAppearance(a), pane, updates, {
+    models: MODELS, model: claudePrefs.model,
+    setModel: async (id) => { await saveClaudePrefs({ model: id }); chat.refreshModel(); },
+    hasKey: async () => Boolean(await invoke<string | null>("claude_key")),
+    saveKey: (key) => invoke("set_claude_key", { key }),
+    openKeys: () => { invoke("open_claude_keys").catch(showError); },
+  });
 }
 
 /** Settings for assistants: the macOS fields, guarded by a hash of their current values. */
@@ -1320,7 +1340,10 @@ async function start() {
   wireAgent();
   const selftest = await invoke<string | null>("selftest_path");
   if (selftest) setTimeout(() => (selftest.endsWith("update-test.json") ? updateTest(selftest) : selfTest(selftest)), 0);
-  updates.start(await invoke<Record<string, unknown>>("app_settings")).catch(() => {});
+  const settings = await invoke<Record<string, unknown>>("app_settings");
+  const savedClaude = (settings.claude ?? {}) as Partial<ClaudePrefs>;
+  claudePrefs = { model: MODELS.some((m) => m.id === savedClaude.model) ? savedClaude.model! : DEFAULT_MODEL, consented: savedClaude.consented === true };
+  updates.start(settings).catch(() => {});
   const startup = await invoke<string | null>("startup_path");
   // A PDF opened with Bivio becomes a project; until then the last one is open.
   const pdfToImport = startup && isPdf(startup) ? startup : null;

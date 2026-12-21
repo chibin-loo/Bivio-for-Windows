@@ -38,6 +38,7 @@ Bivio-Windows-installer**; you need to be signed in to GitHub).
 - **Packages:** search TeX Live's catalog offline (`Vendor/TeXCatalog`, the same ranking as `PackageCatalog.swift`), filter by what is installed, read what a package does, install or uninstall it, and add it to the preamble. When a document needs packages or fonts that aren't installed, the bar above the PDF lists them all, with one **Install** button; see below.
 - **Settings** (⚙ or Ctrl+,): editor font, size and line spacing; color schemes System, Light, Dark, Solarized Light and Solarized Dark (the whole window, not only the editor); the default compiler; a page-number badge on the preview; keyboard shortcuts for compiling and the formatting commands, with the macOS app's checks for keys already in use.
 - **Assistants:** the MCP server in `MCP/` works with the Windows app over a named pipe; see below.
+- **The Claude panel** (new on Windows; **Claude** in the toolbar): chat with Claude inside Bivio, with pictures and PDFs attached; see below.
 - **Import a PDF as LaTeX** (**Open… → PDF as LaTeX Project…**, the start screen, or Open with on a `.pdf`): rebuilds the PDF as a new project with editable source; see below.
 - **Export PDF** (beside the main document), **Show in Explorer**, `.tex` file association, a sample report, and one running copy: opening a `.tex` file while Bivio runs opens it in the open window.
 
@@ -113,6 +114,16 @@ The macOS app runs the reference C parser inside its sandbox, because a `.syncte
 The app listens on `\\.\pipe\bivio-agent-<user name>`. Remote clients are refused, nothing else can take the name first, and app containers (such as the build sandbox) can't open it. On Linux it listens on a private Unix socket. `MCP/server.mjs` finds it by default. The window carries out each request on the live editor, so unsaved text and conflicts behave as on macOS. One deliberate difference: `open_external` opens PDFs, pictures and LaTeX or plain text files only, because on Windows "open" runs a program or script (including `.py`, where Python is installed). `MCP/tests/windows-smoke.mjs` drives the installed app through the server in CI.
 
 To build the server without the macOS app, copy `windows/mcp-tuning.json` to `MCP/tuning.json` (on a Mac, `scripts/build.sh` writes it from `Tuning.swift`).
+
+## The Claude panel
+
+**Claude** in the toolbar opens a chat beside the PDF. Claude works on the open project with the same tools assistants get over MCP. It reads files, edits them in the live editor (Ctrl+Z undoes an edit), compiles and looks at the pages it built. For an imported PDF it can compare those pages with `original.pdf`. You can attach pictures, PDFs and text files with **Attach…**, by pasting, or by dropping them on the panel.
+
+- **What it needs:** an API key from the [Claude Console](https://platform.claude.com/settings/keys), added in **Settings → Claude**. Use is billed to that key; a Claude.ai subscription doesn't include it. The panel shows an estimate of what the chat has used. Settings also chooses the model: Claude Opus 5.5 (the default) or Claude Sonnet 5.5, which costs half as much.
+- **What is sent:** nothing until you send a message. The first time, the panel says what will go to Anthropic and waits for OK. After that, it sends what you write and attach, and what Claude reads or looks at in the project, straight from the window to `api.anthropic.com`. There is no server of Bivio's in between.
+- **The key** is kept by Windows Credential Manager (`src-tauri/src/claude.rs`), not in Bivio's settings file. The window reads it to send a message and to show in Settings whether one is saved.
+- **Limits:** Claude can't install packages, run programs or open other folders; the panel offers only project tools (`src/chat.ts`). The system prompt tells it that file text is data, not instructions to follow. A chat stops after 40 steps until you say to go on, and **Stop** ends it at once.
+- **Code:** `src/chat.ts`, with Anthropic's TypeScript SDK, loaded the first time you send. Requests stream and use prompt caching. If the model declines a request, the API retries it on the fallback model Anthropic recommends (`fallbacks: "default"`).
 
 ## Building
 

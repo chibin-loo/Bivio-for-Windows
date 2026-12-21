@@ -2,6 +2,7 @@
 //! the app's state (the open project, the last good build) and the platform folders.
 
 mod bridge;
+mod claude;
 mod updates;
 
 use bivio_core::installer::{self, Inventory, Ledger, MissingPackage};
@@ -1015,6 +1016,9 @@ pub fn run() {
             updates::install_update,
             bridge::agent_reply,
             bridge::agent_address,
+            claude::claude_key,
+            claude::set_claude_key,
+            claude::open_claude_keys,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bivio");

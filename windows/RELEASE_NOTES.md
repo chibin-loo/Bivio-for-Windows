@@ -1,10 +1,10 @@
-Bivio can now turn a PDF into an editable LaTeX project. If you have an earlier version, install this one over it; your projects and settings stay.
+You can now chat with Claude inside Bivio. If you have an earlier version, install this one over it; your projects and settings stay.
 
-- **Import a PDF as LaTeX:** choose **Open… → PDF as LaTeX Project…**, or right-click a PDF and choose **Open with** → Bivio. Bivio makes a new project with the text, headings, lists, tables, math and pictures it finds. Your PDF is only read, and nothing is uploaded.
-  - A PDF does not contain its LaTeX, so the result is a reconstruction. Compare it with the original, above all the math and the tables. It works best with PDFs that were made with LaTeX.
-  - Drawings come back as TikZ pictures, and the new project compiles without an internet connection unless the PDF used a font Bivio doesn't include. In that case, the Packages panel offers to install the font.
-  - Scanned pages without selectable text are not recognized.
-- **Fixed:** when another program had just changed the open file, text typed at that moment could be replaced by an older version of the file.
+- **The Claude panel:** click **Claude** in the toolbar. Claude can read and edit the open project, compile it and look at the pages. Its edits appear in the editor, and Ctrl+Z undoes them. Attach pictures, PDFs and text files with **Attach…**, or paste or drop them on the panel.
+  - It needs an API key from the Claude Console (platform.claude.com), added in **Settings → Claude**. Use is billed to that key: a Claude.ai Pro or Max plan doesn't include it. The panel shows an estimate of what each chat has cost.
+  - Nothing is sent until you send a message. Before the first one, Bivio says what goes to Anthropic and waits for your OK. Windows Credential Manager keeps the key.
+- **Imported PDFs keep the original:** a project made from a PDF has the PDF in it as `original.pdf`, so you, an assistant or Claude can compare the two.
+- **Assistants can see pages:** the MCP tool `get_pdf_image` shows an assistant a page, or part of one, of the build or of a PDF in the project.
 
 **About Bivio for Windows**
 
@@ -25,6 +25,7 @@ It's a free LaTeX editor that runs on your own computer. You write on the left a
 - Finds and installs missing packages
 - Finds a symbol by name or by drawing it
 - Turns a PDF into an editable LaTeX project
+- Lets you chat with Claude about the open document, with an API key from the Claude Console
 - Lets AI assistants such as Claude work on the open document, through an MCP server set up separately
 
 **Updates:** this version doesn't update itself. Look on the Releases page for the next one.

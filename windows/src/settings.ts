@@ -73,11 +73,17 @@ dark.addEventListener("change", () => applyAppearance(current));
 /** The Updates section: what Settings shows and does about new versions. */
 export interface UpdateSettings { version: string; enabled: boolean; automatic: boolean; setAutomatic(on: boolean): Promise<void>; check(): Promise<string> }
 
-export type SettingsPane = "editor" | "compilation" | "shortcuts";
+/** The Claude section: the chat panel's model and API key. */
+export interface ClaudeSettings {
+  models: readonly { id: string; name: string }[]; model: string; setModel(id: string): Promise<void>;
+  hasKey(): Promise<boolean>; saveKey(key: string | null): Promise<void>; openKeys(): void;
+}
+
+export type SettingsPane = "editor" | "compilation" | "shortcuts" | "claude";
 let closeOpen: (() => void) | null = null;
 
 /** The Settings dialog, scrolled to a section. Changes apply as they're made, and are saved. */
-export function openSettings(a: Appearance, engines: { id: string; title: string; available: boolean }[], onChange: (a: Appearance) => void, pane: SettingsPane = "editor", updates?: UpdateSettings) {
+export function openSettings(a: Appearance, engines: { id: string; title: string; available: boolean }[], onChange: (a: Appearance) => void, pane: SettingsPane = "editor", updates?: UpdateSettings, claude?: ClaudeSettings) {
   closeOpen?.();
   const overlay = document.createElement("div");
   overlay.id = "settings-dialog";
@@ -104,6 +110,11 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
     <p class="settings-note">Click a shortcut to change it.</p>
     <div id="shortcut-list"></div>
     <div class="shortcut-foot"><span id="shortcut-message" role="status"></span><button id="shortcut-reset">Restore default shortcuts</button></div>
+    ${claude ? `<h3 id="pane-claude">Claude</h3>
+    <div class="settings-row"><label for="set-claude-model">Model</label><select id="set-claude-model">${claude.models.map((m) => `<option value="${m.id}">${m.name}</option>`).join("")}</select></div>
+    <div class="settings-row"><label for="set-claude-key">API key</label><div class="key-row"><input type="password" id="set-claude-key" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" /><button id="claude-key-save">Save</button><button id="claude-key-remove">Remove</button></div></div>
+    <p class="settings-note" id="claude-key-message" role="status"></p>
+    <p class="settings-note">The Claude panel uses an API key from the Claude Console, billed for what you use; a Claude.ai subscription doesn't include it. Windows Credential Manager keeps the key. <button class="link" id="claude-keys">Get a key</button></p>` : ""}
     ${updates ? `<h3>Updates</h3>
     ${updates.enabled ? `<div class="settings-row"><label for="set-updates">New versions</label><label class="check"><input type="checkbox" id="set-updates" /> Check when Bivio starts</label></div>` : ""}
     <div class="shortcut-foot"><span id="update-message" role="status"></span>${updates.enabled ? `<button id="update-check">Check now</button>` : ""}</div>` : ""}
@@ -142,7 +153,19 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
       };
     }
   }
-  card.querySelectorAll("select, input:not(#set-updates)").forEach((c) => c.addEventListener("change", () => { a = read(); onChange(a); }));
+  if (claude) {
+    const model = $<HTMLSelectElement>("set-claude-model"), field = $<HTMLInputElement>("set-claude-key"), said = $("claude-key-message");
+    model.value = claude.model;
+    model.onchange = () => claude.setModel(model.value).catch((e) => { said.textContent = `That couldn't be saved: ${e}`; });
+    const show = () => claude.hasKey().then((has) => { said.textContent = has ? "A key is saved." : "No key is saved yet."; }, (e) => { said.textContent = String(e); });
+    show();
+    const save = (key: string | null) => claude.saveKey(key).then(() => { field.value = ""; return show(); }, (e) => { said.textContent = String(e); });
+    $<HTMLButtonElement>("claude-key-save").onclick = () => { if (field.value.trim()) save(field.value); };
+    field.onkeydown = (e) => { if (e.key === "Enter" && field.value.trim()) save(field.value); };
+    $<HTMLButtonElement>("claude-key-remove").onclick = () => save(null);
+    $<HTMLButtonElement>("claude-keys").onclick = () => claude.openKeys();
+  }
+  card.querySelectorAll("select:not(#set-claude-model), input:not(#set-updates):not(#set-claude-key)").forEach((c) => c.addEventListener("change", () => { a = read(); onChange(a); }));
   const message = $("shortcut-message");
   const stopShortcuts = shortcutList($("shortcut-list"), message);
   $<HTMLButtonElement>("shortcut-reset").onclick = () => resetShortcuts().then(() => { message.textContent = ""; }, (e) => { message.textContent = `The shortcuts couldn't be saved: ${e}`; });
@@ -151,6 +174,6 @@ export function openSettings(a: Appearance, engines: { id: string; title: string
   $<HTMLButtonElement>("set-done").onclick = close;
   overlay.onclick = (e) => { if (e.target === overlay) close(); };
   overlay.onkeydown = (e) => { if (e.key === "Escape") close(); };
-  $<HTMLElement>({ editor: "set-font", compilation: "set-engine", shortcuts: "shortcut-list button" }[pane]).focus({ preventScroll: true });
-  if (pane !== "editor") $(`pane-${pane}`).scrollIntoView({ block: "start" });
+  ($<HTMLElement>({ editor: "set-font", compilation: "set-engine", shortcuts: "shortcut-list button", claude: "set-claude-key" }[pane]) ?? $<HTMLElement>("set-font")).focus({ preventScroll: true });
+  if (pane !== "editor") card.querySelector(`#pane-${pane}`)?.scrollIntoView({ block: "start" });
 }

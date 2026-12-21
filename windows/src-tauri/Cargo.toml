@@ -23,3 +23,5 @@ serde_json = "1"
 bivio-core = { path = "../core" }
 tokio = { version = "1", features = ["net", "io-util", "time", "sync"] }
 sha2 = "0.10"
+# The Claude panel's API key, in Windows Credential Manager.
+keyring = { version = "3", features = ["windows-native"] }

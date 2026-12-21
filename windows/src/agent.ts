@@ -82,21 +82,39 @@ const MAX_SOURCE_BYTES = 2_000_000;
 const MAX_LOG = 200_000;
 const sha = (text: string) => invoke<string>("sha256_hex", { text });
 
+export type ToolAnswer = { result: unknown; error?: undefined } | { result?: undefined; error: { code: string; message: string } };
+
+// Requests run one at a time, in order, as the macOS app does on its main thread: those from
+// assistants over the bridge and those from the Claude panel share one queue.
+let queue: Promise<unknown> = Promise.resolve();
+let context: AgentContext | null = null;
+
+function enqueue(ctx: AgentContext, method: string, params: Record<string, unknown>): Promise<ToolAnswer> {
+  const answer = queue.then(async (): Promise<ToolAnswer> => {
+    try {
+      return { result: await run(ctx, method, params) };
+    } catch (e) {
+      return { error: e instanceof AgentError ? { code: e.code, message: e.message } : { code: "APP_ERROR", message: String(e instanceof Error ? e.message : e) } };
+    }
+  });
+  queue = answer.catch(() => {});
+  return answer;
+}
+
 export function startAgent(ctx: AgentContext) {
-  let queue: Promise<unknown> = Promise.resolve();
+  context = ctx;
   listen<{ token: number; method: string; params: Record<string, unknown> }>("agent-request", (event) => {
     const { token, method, params } = event.payload;
-    // One at a time, in order, as the macOS app does on its main thread.
-    queue = queue.then(async () => {
-      let answer: unknown;
-      try {
-        answer = { result: await run(ctx, method, params ?? {}) };
-      } catch (e) {
-        answer = e instanceof AgentError ? { error: { code: e.code, message: e.message } } : { error: { code: "APP_ERROR", message: String(e instanceof Error ? e.message : e) } };
-      }
-      await invoke("agent_reply", { token, answer });
-    }).catch(() => {}); // one answer that can't be sent must not stop the requests after it
+    enqueue(ctx, method, params ?? {})
+      .then((answer) => invoke("agent_reply", { token, answer }))
+      .catch(() => {}); // one answer that can't be sent must not stop the requests after it
   });
+}
+
+/** A tool run for the Claude panel, on the open project's session. */
+export function panelTool(method: string, params: Record<string, unknown>): Promise<ToolAnswer> {
+  if (!context) return Promise.resolve({ error: { code: "APP_ERROR", message: "The tools aren't ready yet." } });
+  return enqueue(context, method, { ...params, session_id: context.sessionId() });
 }
 
 /** A path from an agent, relative to the project ("/"-separated), or OUTSIDE_PROJECT. */
